@@ -407,9 +407,7 @@ handlers should make window management requests here."
   ;; Hot-swap takeover: once every remembered window has
   ;; re-registered (or enough passes passed — windows closed during
   ;; the gap never return), rebuild the frame trees and focus
-  (when (and (boundp '*takeover-state*) *takeover-state*)
-    (when (takeover-settled-p)
-      (apply-takeover-trees))))
+  (takeover-manage-pass))
 
 ;;; --- Render sequence --
 
@@ -696,6 +694,7 @@ internals (%WL-DISPLAY-SOCKET and the wire %FD)."
              (message-drain)
              (prompt-drain)
              (prefix-drain)
+             (takeover-wait-drain)
              (if (animation-drain)
                  ;; Animating: frame-cap the loop (~60fps) so river
                  ;; gets a smooth sequence cadence
