@@ -54,7 +54,13 @@ offers it (or after the manager says finished).")
        (when (fboundp 'reconcile-workspace-counts)
          (funcall 'reconcile-workspace-counts))
        ;; The set of named, enabled heads may have changed
-       (run-hook :outputs-changed)))
+       (run-hook :outputs-changed)
+       ;; Heads are named now: a takeover waiting on connector names
+       ;; resolves in the next manage pass (takeover.lisp, loads later)
+       (when (and *wm-proxy*
+                  (fboundp 'saved-outputs-awaited-p)
+                  (funcall 'saved-outputs-awaited-p))
+         (request-manage-dirty))))
     (:finished
      (setf *output-manager* nil))))
 

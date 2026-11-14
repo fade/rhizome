@@ -55,20 +55,26 @@ IPC hands handlers either form. No range check."
 
 ;;; --- Screens ---
 
+(defun output-head-name (output)
+  "The name of the enabled output-management head at OUTPUT's
+position, or NIL. NIL while OUTPUT's position or dimensions have not
+arrived: its defaults would match the head at 0,0."
+  (when (and output (null (output-geometry-pending output)))
+    (let ((head (find-if (lambda (state)
+                           (and (getf state :enabled)
+                                (equal (getf state :position)
+                                       (cons (output-x output)
+                                             (output-y output)))))
+                         (display-heads))))
+      (and head (getf head :name)))))
+
 (defun output-connector-name (output)
   "OUTPUT's connector name (\"HDMI-A-1\"), or NIL. The name comes
-from the enabled output-management head at OUTPUT's position; the
-raw wl_output name is the fallback when no head matches (a WM
-without output management, offline tests - see display.lisp's
-original, #32)."
+from OUTPUT-HEAD-NAME; the raw wl_output name is the fallback when no
+head matches (a WM without output management, offline tests - see
+display.lisp's original, #32)."
   (when output
-    (or (let ((head (find-if (lambda (state)
-                               (and (getf state :enabled)
-                                    (equal (getf state :position)
-                                           (cons (output-x output)
-                                                 (output-y output)))))
-                         (display-heads))))
-          (and head (getf head :name)))
+    (or (output-head-name output)
         (let ((raw (output-wl-output-name output)))
           (and raw (princ-to-string raw))))))
 
@@ -81,6 +87,16 @@ older saved file, matches nothing."
                   (let ((connector (output-connector-name output)))
                     (and connector (string-equal connector name))))
                 (all-outputs))))
+
+(defun output-names-pending-p ()
+  "True while connector names are not yet known: no output is
+registered, or some registered output matches no head. At boot river
+sends outputs and windows before the output manager names its heads,
+so a saved connector name that resolves to nothing then is not yet
+evidence the head is gone."
+  (let ((outputs (all-outputs)))
+    (or (null outputs)
+        (notevery #'output-head-name outputs))))
 
 (defun workspace-screen-config (output)
   "The (:workspaces :screens) plist for OUTPUT's connector, or NIL."
