@@ -302,3 +302,10 @@ stubbed river requests. Run with:
   change, teardown when the window tiles, goes fullscreen or closes,
   a press on the strip starting a move, and a float with a strip kept
   below the bar.
+
+- `config-merge.lisp` - config merging: two config plists merge key by
+  key at any depth, keyword values included, so a group named in an
+  override keeps the keys the override leaves out; bar module lists,
+  `:new-window` preference lists, and window rules replace wholesale,
+  an icons module or a function symbol included; `configure` of
+  `:pointer` keeps `:warp-on-switch`.
