@@ -289,7 +289,7 @@ everyone else points their display manager (or a TTY) at
 =~/.local/bin/rhizome-session=.
 
 The Makefile is the conventional front door for the rest, too:
-=make build= compile-checks the system, =make test= runs all 16
+=make build= compile-checks the system, =make test= runs all 37
 regression suites, failing if any is red, and
 =make docs= rebuilds the testing-day PDF.
 
@@ -605,6 +605,7 @@ Default chains (the StumpWM classics, mapped to rhizome features):
 
 | Chain   | Action                 |
 |---------+------------------------|
+| C-t ;   | Show or hide the default scratchpad |
 | C-t w   | Window list            |
 | C-t g   | Workspace picker       |
 | C-t x   | Command palette        |
@@ -628,7 +629,7 @@ Default chains (the StumpWM classics, mapped to rhizome features):
 | C-t e ←↑↓→ | Swap windows with that frame (exchange) |
 | C-t a   | Show the time (StumpWM: time) |
 | C-t m   | Redisplay the last message (lastmsg) |
-| C-t r   | Interactive resize: arrows until Enter/Esc (iresize) |
+| C-t r   | Interactive resize: arrows resize, Escape ends and keeps the sizes (iresize) |
 | C-t C   | Command mode: sticky prefix until Escape |
 | C-t #   | Mark/unmark the focused window |
 | C-t RET | Expose: window grid; pick with digits/arrows/click |
@@ -701,6 +702,24 @@ through the scripting menu (StumpWM's select-from-menu):
         (cons "Code" (lambda () (rhizome:switch-workspace 3)))))
 #+end_src
 =(rhizome:prompt-open "Title:" :candidates '(...) :on-complete #'f)=.
+
+** Scratchpads
+
+A scratchpad is a window that you show and hide while its program
+keeps running. C-t ; toggles the default one, =term=, which runs
+=foot=. On first use the WM starts the program and claims the first
+window that opens within 10 seconds; a shown scratchpad floats near
+the top of the output and takes focus.
+
+#+begin_src lisp
+(rhizome:configure
+ '(:scratchpads (:entries ((:name "term" :command "foot")
+                           (:name "music" :command "foot -e ncmpcpp")))))
+#+end_src
+
+=rhizome-cmd scratchpad music= shows or hides the scratchpad named
+=music=, and =rhizome-cmd scratchpad list= lists the scratchpads
+started so far.
 
 ** Workspaces
 
@@ -873,7 +892,11 @@ Since river reports full output dimensions to the WM even when the bar has an
 exclusive zone, the WM reserves the bar's space itself in its layout math.
 
 #+begin_src lisp
-;; Live from the REPL or in ~/.config/rhizome/config.lisp:
+;; In ~/.config/rhizome/config.lisp. The bar process reads this file
+;; when it starts. From the REPL, :enabled hides or shows the bar live;
+;; any other :bar change, (:bar (:modules ...)) included, restarts the
+;; bar, which then shows the file's values; a top-level :modules change
+;; reaches the bar only through the file.
 (rhizome:configure '(:bar (:enabled nil)))          ; disable the bar
 (rhizome:configure '(:bar (:modules (:left (:layout :windows)
                                         :center (:clock)
@@ -1400,6 +1423,13 @@ MOD+Shift+L locks now; =rhizome-cmd lock= too. With =:idle-seconds=
 set, the WM spawns =swayidle= at startup and locks after that many
 seconds of inactivity.
 
+Another =swayidle=, independent of that one, starts at every startup
+from the =:idle= group, whose defaults are =(:lock-after 300 :dpms-after 600)=.
+It runs =swaylock -f= after =:lock-after= idle seconds, whatever
+=(:lock :command)= names, and turns the outputs off with =wlopm=
+after =:dpms-after= seconds. Set =:lock-after= to 0 or =nil= to turn
+it off, DPMS included. Both idle settings apply at WM startup only.
+
 MOD+Shift+E (or =rhizome-cmd logout=) ends the river session and
 returns to the display manager's greeter — press twice within three
 seconds to confirm. Logout goes through the protocol itself:
@@ -1531,7 +1561,8 @@ focused window with =rhizome-cmd maximize=; the audit trail is in
 the [[Protocol coverage audit][protocol audit]] above.
 
 From the REPL: =(rhizome:float-window win)=, =(rhizome:unfloat-window win)=,
-=(rhizome:toggle-float win)=, =(rhizome:toggle-maximize win)=.
+=(rhizome:toggle-float win)=, =(rhizome::toggle-maximize win)=
+(not exported, hence the double colon).
 
 * Project structure
 
@@ -1604,7 +1635,7 @@ rhizome/
 - [X] Frame trees (the StumpWM layout model): per-workspace recursive
       frame trees with user splits (C-t s/S), merge (C-t R), resize
       (C-t +/-), directional frame focus (C-t arrows), moving windows
-      between frames (C-t m + arrows), window cycling within frames
+      between frames (C-t M + arrows), window cycling within frames
       (C-t n/p), and layout names as one-shot tree templates;
       focus cycling (MOD+J/K) cycles the current frame's windows
 - [X] WM-side pointer bindings: MOD+Left-drag moves the window under
@@ -1659,7 +1690,8 @@ manual, 180 commands). Where rhizome stands:
       (C-t B equalize splits), fclear (clears the current frame)
 - [X] exchange-direction: swap windows between frames (C-t e + arrows;
       StumpWM binds C-t x, which rhizome keeps for the command palette)
-- [X] pull: pull any window (by number via rhizome-cmd pull N, or the
+- [X] pull: pull any window (by number via
+      =rhizome-cmd '(pull-window-by-number N)'=, or the
       next/previous hidden window with C-t n/p — StumpWM's real
       pull-hidden-next/prev semantics)
 - [X] Clipboard commands getsel/putsel/copy-last-message via wl-clipboard
@@ -1669,7 +1701,7 @@ manual, 180 commands). Where rhizome stands:
 *** Medium
 
 - [X] Interactive resize mode (StumpWM's iresize, C-t r): arrows
-      resize the split until Enter commits or Escape aborts
+      resize the split; Escape ends the mode and keeps the new sizes
 - [X] Which-key hints: after C-t (and after descending into nested
       maps like C-t h or C-t M), the message window lists the available
       next keys with their docs — multi-line since the message window
@@ -1682,7 +1714,8 @@ manual, 180 commands). Where rhizome stands:
       output changed (rhizome-cmd dump-frame / restore-frame <name>;
       files in frame-dumps/ in the data directory)
 - [X] Window marks: C-t # tags windows (marked ones show * in the
-      windowlist); move-marked <ws> moves them all and clears marks
+      windowlist); =rhizome-cmd '(rhizome:move-marked-to-workspace N)'=
+      moves them all and clears marks
 - [X] set-prefix-key: (rhizome:set-prefix-key "C-z") swaps the
       prefix chord live, reinstalling the grab in the next manage
       sequence; parse-key-spec speaks C/M/s/S-t style specs
@@ -1812,7 +1845,8 @@ dbus-broker rejects the padded form).
       (:and (:app-id \"emacs\") (:title \"docs\")) over app-id,
       title, number, workspace, float, marked, focused; wse-windows /
       wse-map / wse-count for scripting, window rules accept :wse in
-      place of :match, rhizome-cmd wse <expr> reports matches
+      place of :match, and from a shell
+      =rhizome-cmd '(rhizome:wse-count (quote EXPR))'= counts matches
 - [X] Niri-style scrollable tiling (C-t v): a horizontal ribbon
       where every window owns a full-height column; C-t , / . move
       focus between columns with the viewport following (niri keeps
