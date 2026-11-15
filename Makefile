@@ -37,7 +37,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              theme-pack \
              kill-client \
              ipc-reply-printing \
-             ipc-reply-frame-tree
+             ipc-reply-frame-tree \
+             frame-cycling
 
 .PHONY: all build test install docs clean help
 
