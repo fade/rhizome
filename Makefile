@@ -33,7 +33,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              mouse-focus \
              config-merge \
              theme-live \
-             theme-cues
+             theme-cues \
+             theme-pack
 
 .PHONY: all build test install docs clean help
 
