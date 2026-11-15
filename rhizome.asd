@@ -21,7 +21,7 @@
    (:file "launch" :depends-on ("package"))
    (:file "surface" :depends-on ("package"))
    (:file "session" :depends-on ("package" "config" "hooks" "launch"))
-   (:file "wm-protocol" :depends-on ("package" "config" "launch"))
+   (:file "wm-protocol" :depends-on ("package" "config" "launch" "theme"))
    (:file "display" :depends-on ("wm-protocol" "message"))
    (:file "window" :depends-on ("wm-protocol"))
    (:file "output" :depends-on ("wm-protocol"))

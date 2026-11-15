@@ -278,7 +278,9 @@ A theme name given as (:theme \"NAME\") sets (:theme :name) and keeps
 the rest of the :theme group. Each deprecated colour key in PLIST
 warns once (see theme.lisp).
 
-Restarting running components (e.g. the bar) is handled automatically."
+Running components take the change without a restart: the WM redraws,
+and the bar process receives its settings and the theme through the
+WM snapshot."
   (let ((plist (normalize-theme-selection plist)))
     (when (fboundp 'warn-deprecated-colour-keys)
       (funcall (symbol-function 'warn-deprecated-colour-keys) plist))
@@ -302,7 +304,9 @@ user config would otherwise spawn bars — see *bar-process-mode*)."
     (when (fboundp 'output-apply-config)
       (funcall (symbol-function 'output-apply-config)))
     (when (fboundp 'reconcile-workspace-counts)
-      (funcall (symbol-function 'reconcile-workspace-counts)))))
+      (funcall (symbol-function 'reconcile-workspace-counts)))
+    (when (fboundp 'theme-apply-config)
+      (funcall (symbol-function 'theme-apply-config)))))
 
 (defun rhizome-home ()
   "The base directory for rhizome's per-instance state (snapshot,

@@ -31,7 +31,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              compositor-loss launch-directory bar-launch-core \
              multi-head output-focus ribbon-clip fullscreen-toggle frame-adoption bindings-overridable frame-outline titlebars xdg-paths bar-system-modules fselect colon-command \
              mouse-focus \
-             config-merge
+             config-merge \
+             theme-live
 
 .PHONY: all build test install docs clean help
 
