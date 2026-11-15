@@ -35,7 +35,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              theme-live \
              theme-cues \
              theme-pack \
-             kill-client
+             kill-client \
+             ipc-reply-printing
 
 .PHONY: all build test install docs clean help
 
