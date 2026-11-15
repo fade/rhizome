@@ -47,7 +47,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              notifications \
              scratchpads \
              wallpaper \
-             coverage
+             coverage \
+             bar-dot
 
 .PHONY: all build test install docs clean help
 
