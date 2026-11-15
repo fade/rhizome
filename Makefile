@@ -46,7 +46,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              ipc-client-idle \
              notifications \
              scratchpads \
-             wallpaper
+             wallpaper \
+             coverage
 
 .PHONY: all build test install docs clean help
 
