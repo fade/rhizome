@@ -565,6 +565,17 @@ queues that nothing wakes it for."
         (wait-for-fd-input fd seconds)
         (progn (sleep seconds) nil))))
 
+(defun display-socket-fd (display)
+  "Return DISPLAY's compositor socket fd, or NIL when DISPLAY has none.
+Read it through wayflan internals (%WL-DISPLAY-SOCKET and the wire
+%FD)."
+  (let ((fd (and (typep display 'wl:wl-display)
+                 (ignore-errors
+                  (slot-value
+                   (xyz.shunter.wayflan.client::%wl-display-socket display)
+                   'xyz.shunter.wayflan.wire::%fd)))))
+    (and (integerp fd) fd)))
+
 (defun run ()
   "Start the rhizome window manager. Connects to the running river compositor."
   (setf *running* t
