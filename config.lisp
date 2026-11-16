@@ -209,6 +209,14 @@ Returns (values value found-p)."
     ;; pointer jumps bother you. xcursor theme/size default to the
     ;; XCURSOR_THEME/XCURSOR_SIZE the session exports.
 
+    :notifications (:enabled t
+                    ;; The bar serves org.freedesktop.Notifications
+                    ;; unless another process owns the name.
+                    :timeout-seconds 5
+                    ;; Seconds a notification that asks for the
+                    ;; server's default stays; nil keeps it until it
+                    ;; is dismissed
+                    )
     :ipc (:enabled t
           ;; :client-idle-seconds drops a client that neither sends
           ;; nor reads for that long; unset uses

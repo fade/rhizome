@@ -43,7 +43,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              ipc-client-lifecycle ipc-reply-framing ipc-request-decoding ipc-slow-client \
              frame-cycle-skip-empty \
              stumpwm-group-eval-exec \
-             ipc-client-idle
+             ipc-client-idle \
+             notifications
 
 .PHONY: all build test install docs clean help
 

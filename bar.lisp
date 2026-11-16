@@ -1673,6 +1673,9 @@ closes the bar's surface to follow it."
                        (when (/= tray-was *tray-changed*)
                          ;; new/removed items: invalidate content
                          (setf *bar-last-content* nil)))
+                     (handler-case (notifications-drain)
+                       (error (e)
+                         (format t "~&; Rhizome: notifications: ~A~%" e)))
                      (when (and (bar-any-mapped-p)
                                 (or (bar-content-changed-p)
                                     (/= *tray-render-stamp*
@@ -1723,6 +1726,11 @@ no matter what the user config asks for."
   (handler-case (tray-start)
     (error (e)
       (format t "~&; Rhizome: tray: startup failed: ~A~%" e)))
+  ;; The notification server lives here too; the window manager draws
+  ;; what it receives (notifications.lisp)
+  (handler-case (notifications-start)
+    (error (e)
+      (format t "~&; Rhizome: notifications: startup failed: ~A~%" e)))
   (let ((state (make-hash-table)))
     (setf *bar-state* state)
     (bar-run-loop state)
