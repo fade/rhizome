@@ -142,7 +142,11 @@ Returns (values value found-p)."
             :font-size 14)
     :launcher (:opacity 0.9
                :icon-size 20)
-    :ipc (:enabled t)
+    :ipc (:enabled t
+          ;; :client-idle-seconds drops a client that neither sends
+          ;; nor reads for that long; unset uses
+          ;; *ipc-client-idle-seconds* (5)
+          )
     ;; Slynk REPL server on 127.0.0.1 (M-x sly-connect). A :swank
     ;; group in user config is still read when :slynk is left at
     ;; these defaults; see REPL-SERVER-SETTINGS.
