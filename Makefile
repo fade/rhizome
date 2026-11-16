@@ -49,7 +49,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              wallpaper \
              coverage \
              bar-dot \
-             shadow
+             shadow \
+             prompt-popup
 
 .PHONY: all build test install docs clean help
 
