@@ -40,7 +40,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              ipc-reply-frame-tree \
              frame-cycling \
              stumpwm-aliases \
-             ipc-client-lifecycle ipc-reply-framing ipc-request-decoding ipc-slow-client
+             ipc-client-lifecycle ipc-reply-framing ipc-request-decoding ipc-slow-client \
+             frame-cycle-skip-empty
 
 .PHONY: all build test install docs clean help
 
