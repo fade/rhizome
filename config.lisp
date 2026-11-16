@@ -209,7 +209,11 @@ Returns (values value found-p)."
     ;; pointer jumps bother you. xcursor theme/size default to the
     ;; XCURSOR_THEME/XCURSOR_SIZE the session exports.
 
-    :ipc (:enabled t)
+    :ipc (:enabled t
+          ;; :client-idle-seconds drops a client that neither sends
+          ;; nor reads for that long; unset uses
+          ;; *ipc-client-idle-seconds* (5)
+          )
     ;; Slynk REPL server on 127.0.0.1 (M-x sly-connect). A :swank
     ;; group in user config is still read when :slynk is left at
     ;; these defaults; see REPL-SERVER-SETTINGS.
