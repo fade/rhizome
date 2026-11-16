@@ -44,7 +44,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              frame-cycle-skip-empty \
              stumpwm-group-eval-exec \
              ipc-client-idle \
-             notifications
+             notifications \
+             scratchpads
 
 .PHONY: all build test install docs clean help
 
