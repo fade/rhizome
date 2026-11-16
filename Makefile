@@ -41,7 +41,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              frame-cycling \
              stumpwm-aliases \
              ipc-client-lifecycle ipc-reply-framing ipc-request-decoding ipc-slow-client \
-             frame-cycle-skip-empty
+             frame-cycle-skip-empty \
+             stumpwm-group-eval-exec
 
 .PHONY: all build test install docs clean help
 
