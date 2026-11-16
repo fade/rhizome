@@ -44,7 +44,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              kill-client \
              frame-cycling \
              frame-cycle-skip-empty \
-             frame-cycling-heads
+             frame-cycling-heads \
+             stumpwm-aliases
 
 .PHONY: all build test install docs clean help
 
