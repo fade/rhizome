@@ -9,7 +9,8 @@
 (defparameter *message-state* nil
   "Surface state hash for the visible message.")
 (defparameter *message-expiry* 0
-  "Universal time when the current message hides.")
+  "Universal time when the current message hides, or NIL for a message
+that stays until it is hidden or replaced.")
 (defparameter *message-width* 700)
 (defparameter *message-height* 22)
 (defparameter *last-message* nil
@@ -37,7 +38,8 @@
 for the bar's :accent.")
 
 (defun show-message (text &optional (seconds 3) color)
-  "Show TEXT on screen for SECONDS (default 3), drawn in COLOR (a
+  "Show TEXT on screen for SECONDS (default 3; NIL keeps it until it is
+hidden or replaced), drawn in COLOR (a
 \"#rrggbb\" string; NIL for the bar's :accent). If a message is
 already showing, replace it. Newlines start new lines."
   (incf *message-serial*)
@@ -46,7 +48,7 @@ already showing, replace it. Newlines start new lines."
   (unless (and *compositor* *shm* *layer-shell*)
     (format t "~&; Rhizome: ~A~%" text)
     (return-from show-message))
-  (setf *message-expiry* (+ (get-universal-time) seconds))
+  (setf *message-expiry* (and seconds (+ (get-universal-time) seconds)))
   (let ((height (message-height-for text)))
     (if *message-state*
         (if (and (gethash :shm-ptr *message-state*)
@@ -149,6 +151,7 @@ already showing, replace it. Newlines start new lines."
 (defun message-drain ()
   "Hide the message when its expiry passes. Called from the main loop."
   (when (and *message-state*
+             *message-expiry*
              (>= (get-universal-time) *message-expiry*))
     (message-hide)))
 
