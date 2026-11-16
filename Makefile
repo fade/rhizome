@@ -42,7 +42,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              frame-pacing \
              workspace-slide \
              kill-client \
-             frame-cycling
+             frame-cycling \
+             frame-cycle-skip-empty
 
 .PHONY: all build test install docs clean help
 
