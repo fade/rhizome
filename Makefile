@@ -34,7 +34,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              config-merge \
              theme-live \
              theme-cues \
-             theme-pack
+             theme-pack \
+             kill-client
 
 .PHONY: all build test install docs clean help
 
