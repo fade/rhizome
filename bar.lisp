@@ -974,8 +974,9 @@ bolt when CHARGING."
 (defun bar-occupied-dot-origin (x y tw)
   "Top-left (VALUES DX DY) of the occupied dot under text of width TW
 drawn at (X Y): centred under the text, its top row two rows below
-the baseline so it clears the foot of every digit, and inside the
-line box."
+the baseline, clear of the foot of every digit. When the line box
+ends less than *bar-dot-size* rows below that, the line box wins
+and the dot moves up to sit inside it."
   (values (- (+ x (floor tw 2)) (floor *bar-dot-size* 2))
           (min (+ y (font-ascent) 2)
                (- (+ y (font-line-height)) *bar-dot-size*))))
