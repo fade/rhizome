@@ -192,6 +192,7 @@ face it inherits from."
     (:selection-foreground paired :selection)
     (:match nil (completions-common-part :fg) (orderless-match-face-0 :fg) (match :fg))
     (:error nil (error :fg) (compilation-error :fg))
+    (:warning nil (warning :fg) (font-lock-warning-face :fg))
     (:shadow nil))
   "Each rhizome role as (ROLE CONTEXT CANDIDATE...), CANDIDATE being
 (FACE SLOT), SLOT one of :fg, :bg, or :box.  CONTEXT base accepts the

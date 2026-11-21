@@ -149,7 +149,8 @@ of the snapshot stays readable."
 
 (defun wm-snapshot-plist ()
   "The WM state the bar process reads: workspace, windows, layout,
-focus, per-output screens, capture state, and under :settings the
+focus, per-output screens, capture state, :raw (true while the
+focused window is in raw mode), and under :settings the
 bar's configuration and theme (see BAR-PUSHED-SETTINGS)."
   (list :layout (let ((outs (all-outputs)))
                   (when outs (output-current-layout (first outs))))
@@ -180,6 +181,7 @@ bar's configuration and theme (see BAR-PUSHED-SETTINGS)."
                     (sort occ #'<))
         :focused (let ((focused (find-if #'window-focused-p (all-windows))))
                    (when focused (window-title focused)))
+        :raw (eq (focused-raw-state) :raw)
         :recording (or (some (lambda (win)
                                (plusp (window-capture-sessions win)))
                              (all-windows))

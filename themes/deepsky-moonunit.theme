@@ -50,6 +50,7 @@
          :selection-foreground "#ffffff" ; vertico-current
          :match "#00bcff"              ; completions-common-part
          :error "#ff8059"              ; error
+         :warning "#eecc00"            ; warning
          :shadow "#1e1e24"             ; no face: default theme
          )
  :elements (:launcher-prompt "#6ae4b9"    ; minibuffer-prompt

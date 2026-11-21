@@ -97,9 +97,9 @@ height plus padding above and below."
         (+ (font-line-height) (* 2 *titlebar-padding*)))))
 
 (defun titlebar-border-width (win)
-  "WIN's float border width: 2 px focused, 1 px unfocused, as
-float-render-decisions sets it."
-  (if (window-focused-p win) 2 1))
+  "WIN's float border width, as float-render-decisions sets it (see
+WINDOW-BORDER-WIDTH)."
+  (window-border-width win))
 
 (defun titlebar-geometry (win)
   "The strip relative to WIN's top-left corner, as

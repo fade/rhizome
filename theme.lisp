@@ -48,12 +48,14 @@
     (:selection-foreground "Text on the selection.")
     (:match "Typed text found inside a launcher entry.")
     (:error "Urgent states, such as the recording marker.")
+    (:warning "States that need attention, such as a window in raw mode.")
     (:shadow "The base colour of a floating window's shadow."))
   "Every theme role as (ROLE DESCRIPTION).")
 
 (defparameter *theme-elements*
   '((:border-focused :focus (:theme :focused-border))
     (:border-unfocused :unfocus (:theme :unfocused-border))
+    (:border-raw :warning nil)
     (:decoration-tint :border-focused nil)
     (:decoration-shadow :shadow nil)
     (:bar-background :background (:bar :background))

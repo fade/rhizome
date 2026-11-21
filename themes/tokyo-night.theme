@@ -49,6 +49,7 @@
          :selection-foreground "#f0e6ff"
          :match :accent
          :error "#f7768e"
+         :warning "#ff9e64"
          :shadow "#1e1e24")
  :elements (:launcher-prompt "#8c64aa"
             :launcher-query "#dcc8f0"
