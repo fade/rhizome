@@ -56,7 +56,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              frame-pacing \
              workspace-slide \
              drag-cancel \
-             frame-outline-gating
+             frame-outline-gating \
+             rule-no-focus
 
 .PHONY: all build test install docs clean help
 
