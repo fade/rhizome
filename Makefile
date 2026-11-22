@@ -51,7 +51,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              bar-dot \
              shadow \
              prompt-popup \
-             raw-mode
+             raw-mode \
+             idle-wait
 
 .PHONY: all build test install docs clean help
 
