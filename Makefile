@@ -52,7 +52,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              shadow \
              prompt-popup \
              raw-mode \
-             idle-wait
+             idle-wait \
+             frame-pacing
 
 .PHONY: all build test install docs clean help
 
