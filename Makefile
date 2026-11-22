@@ -54,7 +54,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              raw-mode \
              idle-wait \
              frame-pacing \
-             workspace-slide
+             workspace-slide \
+             drag-cancel
 
 .PHONY: all build test install docs clean help
 
