@@ -209,3 +209,7 @@ stubbed river requests. Run with:
 - `output-hotplug.lisp` - P4: output removal migrates its windows
   to a survivor (workspace numbers kept), the dead output's frame
   trees drop, and removing the last output does not crash.
+- `sequence-finish.lisp` - a manage or render step that signals an
+  error is logged by name, the remaining steps still run, and
+  manage_finish / render_finish is sent exactly once, so the sequence
+  never stays open; a normal pass runs its steps in order.
