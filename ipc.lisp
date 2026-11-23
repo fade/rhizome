@@ -35,7 +35,8 @@
         (setf thunk (pop *ipc-queue*)))
       (unless thunk (return))
       (handler-case
-          (funcall thunk)
+          (let ((*focus-cause* :command))
+            (funcall thunk))
         (error (e)
           (format t "~&; Rhizome: ipc command error: ~A~%" e))))))
 
