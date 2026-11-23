@@ -306,3 +306,7 @@ stubbed river requests. Run with:
   error is logged by name, the remaining steps still run, and
   manage_finish / render_finish is sent exactly once, so the sequence
   never stays open; a normal pass runs its steps in order.
+- `dispatch-error.lisp` - an event dispatch error names the step (read
+  or dispatch), the object class and id, and the opcode; a read on a
+  destroyed proxy reports step=read, and a handler error also names
+  the event read.
