@@ -11,10 +11,24 @@
 ;;; Available hooks:
 ;;;   :window-created      (win)
 ;;;   :window-closed       (win)
+;;;   :window-resized      (win width height)  ; every :dimensions event,
+;;;                                            ; the size changed or not
+;;;   :window-minimized    (win)  ; minimize-window: a hide, a client's
+;;;                               ; request, or the menu's Minimize
+;;;   :window-restored     (win)  ; restore-window: the menu's Restore or
+;;;                               ; Move to workspace, a move to another
+;;;                               ; workspace or output, a window rule,
+;;;                               ; or a remembered placement
 ;;;   :focus-changed       (win)
 ;;;   :layout-changed      (output layout-name)
-;;;   :workspace-changed  (workspace output)
+;;;   :workspace-changed  (workspace output)  ; 1-based, as the Lisp API;
+;;;                                          ; workspace-to-display gives
+;;;                                          ; the number shown
 ;;;   :output-created      (output)
+;;;   :outputs-changed     ()                 ; the output manager's
+;;;                                          ; done event: heads may
+;;;                                          ; have appeared, gone, or
+;;;                                          ; been enabled or disabled
 
 (in-package #:rhizome)
 

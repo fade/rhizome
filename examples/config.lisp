@@ -39,8 +39,10 @@
 ;;;
 ;;; Modules: :workspaces (active on an accent pill, occupied in
 ;;; the foreground colour, empty muted), :layout, :windows, :focused,
-;;; :clock, :battery, :volume, :network, :tray, and (:icons (...))
-;;; blocks with PNG app icons and click actions.
+;;; :clock, :battery, :volume, :network, :hostname, :memory ("MEM 21%"
+;;; from /proc/meminfo), :cpu ("CPU 6%" from /proc/stat, the change
+;;; since the previous sample), :tray, and (:icons (...)) blocks with
+;;; PNG app icons and click actions.
 
 (configure '(:bar (:opacity 0.9                 ; translucent surfaces
                   :height 20                 ; px; match :font-size + headroom
@@ -156,6 +158,8 @@
 
 (configure '(:modules (:clock (:format "%a %d %b %H:%M")  ; default
               :battery (:interval 5)
+              :memory (:interval 5)
+              :cpu (:interval 2)
               :volume (:interval 5
                        :on-click "pavucontrol"
                        :on-scroll-up "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
@@ -202,7 +206,12 @@
 ;;; workspace and switches to it; :layout gives the window's
 ;;; workspace that layout and rebuilds its frames, as switch-layout
 ;;; does. A workspace that already has the rule's layout keeps its
-;;; frames when the rule matches again.
+;;; frames when the rule matches again. :focus nil places the window
+;;; as the rest of the rule says but gives it no keyboard focus when
+;;; it maps, even on the workspace showing; with :follow the output
+;;; still switches. A click or a focus command focuses it later.
+;;; For a VM viewer in raw mode, add :focus nil so it cannot take
+;;; the keyboard when it maps.
 
 #-(and) (configure
   '(:window-rules ((:match "vivaldi" :workspace 2 :follow t)

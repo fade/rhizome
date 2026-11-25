@@ -48,12 +48,15 @@
     (:selection-foreground "Text on the selection.")
     (:match "Typed text found inside a launcher entry.")
     (:error "Urgent states, such as the recording marker.")
+    (:warning "States that need attention, such as a focused empty frame.")
+    (:notice "Notices that ask for a look, such as a dialog on another workspace.")
     (:shadow "The base colour of a floating window's shadow."))
   "Every theme role as (ROLE DESCRIPTION).")
 
 (defparameter *theme-elements*
   '((:border-focused :focus (:theme :focused-border))
     (:border-unfocused :unfocus (:theme :unfocused-border))
+    (:border-raw :warning nil)
     (:decoration-tint :border-focused nil)
     (:decoration-shadow :shadow nil)
     (:bar-background :background (:bar :background))
@@ -76,7 +79,8 @@
     (:prompt-title :bar-accent nil)
     (:prompt-query :bar-foreground nil)
     (:prompt-candidate :bar-foreground nil)
-    (:prompt-selection :bar-accent nil)
+    (:prompt-selection :selection nil)
+    (:prompt-selected :selection-foreground nil)
     (:eval-background :bar-background nil)
     (:eval-label :bar-accent nil)
     (:eval-query :bar-foreground nil)
@@ -95,7 +99,17 @@
     (:menu-border :surface-border (:menus :border-color))
     (:menu-item :surface-foreground (:menus :item-color))
     (:menu-hover-background :selection (:menus :hover-background))
-    (:menu-hover-foreground :selection-foreground (:menus :hover-color)))
+    (:menu-hover-foreground :selection-foreground (:menus :hover-color))
+    (:bar-background-active :selection (:bar :background-active))
+    (:bar-background-inactive :bar-background (:bar :background-inactive))
+    (:screen-active-edge :border-focused (:screens :active-edge-color))
+    (:bar-outline-active :screen-active-edge nil)
+    (:frame-outline :border-focused (:theme :frame-outline))
+    (:frame-outline-empty :warning (:theme :frame-outline-empty))
+    (:titlebar-focused :border-focused nil)
+    (:titlebar-unfocused :border-unfocused nil)
+    (:fselect-label :frame-outline nil)
+    (:dialog-notice :notice (:dialogs :notify-color)))
   "Every element as (ELEMENT SOURCE OLD-KEY). SOURCE is the role or
 element it derives from. OLD-KEY is the config path of the colour key
 the element replaces, still read for one release, or NIL.")
@@ -103,6 +117,13 @@ the element replaces, still read for one release, or NIL.")
 (defparameter *dead-colour-keys*
   '((:menus :accent) (:menus :disabled))
   "Config paths of colour keys that never had a reader.")
+
+(defparameter *colour-switch-keys*
+  '((:theme :frame-outline) (:theme :frame-outline-empty)
+    (:screens :active-edge-color))
+  "Config paths of old colour keys that also take a non-colour value
+as a switch: T, NIL, or another non-string value there is no colour
+and draws no deprecation warning.")
 
 (defun theme-role-names ()
   "The names of every theme role."
@@ -277,6 +298,53 @@ no theme loads, warns once and returns the default theme. Holds
         (load-theme name)
         *default-theme*)))
 
+(defun available-theme-names ()
+  "The names of every theme that can be selected, sorted: each
+NAME.theme in THEME-DIRECTORIES whose name passes THEME-NAME-P, and the
+default theme."
+  (sort (remove-duplicates
+         (cons *default-theme-name*
+               (loop for directory in (theme-directories)
+                     append (loop for path in (handler-case
+                                               (directory
+                                                (merge-pathnames "*.theme"
+                                                                 directory))
+                                             (file-error () nil))
+                                  for name = (pathname-name path)
+                                  when (theme-name-p name)
+                                    collect name)))
+         :test #'string=)
+        #'string<))
+
+(defun set-theme (name)
+  "Select the theme NAME and redraw everything drawn from it, the bar
+included. Reads NAME's theme file again, so an edited file takes
+effect. Return NAME. Return NIL and leave the current theme in place
+when no theme called NAME exists."
+  (let ((name (if (stringp name) name (princ-to-string name))))
+    (when (member name (available-theme-names) :test #'string=)
+      (bt:with-recursive-lock-held (*theme-cache-lock*)
+        (remhash name *theme-cache*))
+      (configure (list :theme name))
+      name)))
+
+(defvar *applied-theme-colours* nil
+  "Every element's colour when THEME-APPLY-CONFIG last ran.")
+
+(defun theme-element-colours ()
+  "The colour of every element, in *THEME-ELEMENTS* order."
+  (mapcar #'theme-color (theme-element-names)))
+
+(defun theme-apply-config ()
+  "Request a manage sequence when any element's colour changed since
+the last call, so borders and decorations redraw in the new colours.
+Called from APPLY-CONFIG; requests nothing before the WM connects."
+  (let ((colours (theme-element-colours)))
+    (unless (equal colours *applied-theme-colours*)
+      (setf *applied-theme-colours* colours)
+      (when (and (boundp '*wm-proxy*) (symbol-value '*wm-proxy*))
+        (funcall 'request-manage-dirty)))))
+
 ;;; --- Resolution ---
 
 (defun theme-element-entry (name)
@@ -340,12 +408,18 @@ set_borders values (values r g b a). See BORDER-RGBA32."
 
 (defun deprecated-colour-keys-in (plist)
   "Every deprecated or dead colour key PLIST sets, as
-(PATH . ELEMENT); ELEMENT is NIL for a key that never had an effect."
+(PATH . ELEMENT); ELEMENT is NIL for a key that never had an effect.
+A path in *COLOUR-SWITCH-KEYS* counts only when it holds a string."
   (loop for (path . element)
           in (append (loop for (element nil old) in *theme-elements*
                            when old collect (cons old element))
                      (mapcar #'list *dead-colour-keys*))
-        when (nth-value 1 (config-get path :config plist))
+        when (multiple-value-bind (value foundp)
+                 (config-get path :config plist)
+               (and foundp
+                    (or (stringp value)
+                        (not (member path *colour-switch-keys*
+                                     :test #'equal)))))
           collect (cons path element)))
 
 (defvar *warned-colour-keys* (make-hash-table :test #'equal)

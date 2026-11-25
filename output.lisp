@@ -54,6 +54,11 @@ re-sends the presentation mode (apply-presentation-mode diffs it)."
    (width    :initarg :width    :accessor output-width :initform 0)
    (height   :initarg :height   :accessor output-height :initform 0)
    (wl-output-name :initarg :wl-output-name :accessor output-wl-output-name :initform nil)
+   (geometry-pending :initarg :geometry-pending
+                     :accessor output-geometry-pending :initform nil
+                     :documentation "The geometry events (:position,
+:dimensions) river has not sent yet. Until both arrive, X, Y, WIDTH
+and HEIGHT are defaults, not facts.")
    (current-layout :initarg :current-layout :accessor output-current-layout :initform :master-stack)
    (capture-sessions :initarg :capture-sessions
                      :accessor output-capture-sessions :initform 0)
@@ -62,7 +67,10 @@ re-sends the presentation mode (apply-presentation-mode diffs it)."
 
 (defun register-output (proxy)
   "Register a new river_output_v1 proxy and set up event handlers."
-  (let ((output (make-instance 'rhizome-output :proxy proxy)))
+  (let ((output (make-instance 'rhizome-output
+                               :proxy proxy
+                               :geometry-pending (list :position
+                                                       :dimensions))))
     (setf (gethash proxy *outputs*) output)
     (push (lambda (event-name &rest args)
             (apply #'handle-output-event output event-name args))
@@ -91,7 +99,9 @@ re-sends the presentation mode (apply-presentation-mode diffs it)."
     (:position
      (destructuring-bind (x y) args
        (setf (output-x output) x
-             (output-y output) y)))
+             (output-y output) y
+             (output-geometry-pending output)
+             (remove :position (output-geometry-pending output)))))
 
     (:capture-sessions
      ;; v5: active screen captures (screencasts, portals) on this
@@ -104,7 +114,9 @@ re-sends the presentation mode (apply-presentation-mode diffs it)."
     (:dimensions
      (destructuring-bind (width height) args
        (setf (output-width output) width
-             (output-height output) height)
+             (output-height output) height
+             (output-geometry-pending output)
+             (remove :dimensions (output-geometry-pending output)))
        ;; Frame trees cache their geometry: rescale them to the new
        ;; size and re-tile (defined in frames.lisp, which loads later)
        (handler-case
@@ -131,6 +143,8 @@ re-sends the presentation mode (apply-presentation-mode diffs it)."
                   (remhash key *frame-trees*)))
               *frame-trees*)
      (remhash (output-proxy output) *outputs*)
+     (when (output-wl-output-name output)
+       (remhash (output-wl-output-name output) *output-wl-outputs*))
      (bar-note-non-exclusive-area output nil)
      (when *wm-proxy*
        (request-manage-dirty)))
@@ -160,9 +174,47 @@ there is nothing to do but let them go."
   "Return a list of all registered outputs."
   (loop for output being the hash-values of *outputs* collect output))
 
+(defvar *output-wl-outputs* (make-hash-table)
+  "wl_output global name -> the wl_output proxy this connection bound
+for it. Filled by output-wl-output.")
+
+(defun output-wl-output (output)
+  "Return a wl_output proxy for OUTPUT, binding the wl_output global
+river names for it on first use, or NIL when OUTPUT is NIL, has no
+wl_output name yet, or no registry is bound. Binds at version 1: only
+the object is needed, to name the output of a layer surface."
+  (let ((name (and output (output-wl-output-name output))))
+    (when (and name *registry*)
+      (or (gethash name *output-wl-outputs*)
+          (let ((iface-class (wl:find-interface-named "wl_output")))
+            (when iface-class
+              (setf (gethash name *output-wl-outputs*)
+                    (wl:wl-registry.bind *registry* name iface-class 1))))))))
+
+(defun layer-surface-output ()
+  "The wl_output for a new keyboard capture, prompt, or message layer
+surface: the current output's, or NIL when there is none. River picks
+the output for a layer surface created without one, so on a
+multi-output host such a surface can open away from the output in
+use."
+  (handler-case (output-wl-output (current-output))
+    (error (e)
+      (format t "~&; Rhizome: no wl_output for a layer surface: ~A~%" e)
+      nil)))
+
 (defun find-output-for-window (win)
-  "Find which output a window should be managed on.
-For now, uses the first output or the output the pointer is on."
-  (let ((outputs (all-outputs)))
-    (when outputs
-      (first outputs))))
+  "The output a new, unplaced WIN opens on: the manage pass's arrival
+output when one is bound, else the current output (heads.lisp)."
+  (declare (ignore win))
+  (or (and *arrival-output* (live-output-p *arrival-output*)
+           *arrival-output*)
+      (current-output)))
+
+(defun window-arrives-on-p (win output)
+  "True when the unplaced WIN opens on OUTPUT: OUTPUT is its arrival
+output, no output claims it, or OUTPUT is not registered, as in a
+pass run outside the manage loop, which then adopts WIN."
+  (let ((target (find-output-for-window win)))
+    (or (null target)
+        (eq target output)
+        (not (live-output-p output)))))

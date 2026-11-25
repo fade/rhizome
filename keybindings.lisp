@@ -4,7 +4,7 @@
 ;;; bindings with the compositor. Bindings are defined with
 ;;; keysyms and modifiers, and trigger callbacks when pressed.
 ;;;
-;;; Default bindings (StumpWM-style; MOD is the user modifier — Super
+;;; Default bindings (StumpWM-style; MOD is the user modifier, Super
 ;;; by default, see *mod* in config.lisp):
 ;;;   Ctrl+T       - prefix key (StumpWM-style keychains)
 ;;;   MOD+Return   - launch terminal (foot)
@@ -12,8 +12,8 @@
 ;;;   MOD+J        - focus next window
 ;;;   MOD+K        - focus previous window
 ;;;   MOD+Space    - cycle layout
-;;;   MOD+1..9     - switch to workspace 1..9
-;;;   MOD+Shift+1..9 - move focused window to workspace 1..9
+;;;   MOD+0..9     - switch to the workspace with that display number
+;;;   MOD+Shift+0..9 - move focused window to that workspace
 ;;;   MOD+E        - launch emacs
 ;;;   MOD+D        - application launcher (native layer-shell popup)
 ;;;   MOD+B        - toggle the status bar
@@ -45,6 +45,14 @@ default builders write it.")
   "The user layer of direct bindings: key -> binding. River grabs the
 first key of every binding in it. define-key writes it; *default-top-map* is its parent, so a user
 binding shadows a default on the same key.")
+
+(defvar *raw-map*
+  (let ((map (make-keymap :name :raw
+                          :doc "The raw-mode escape: Right Control alone.")))
+    (setf (gethash (make-key 65508) (keymap-bindings map)) 'raw-escape)
+    map)
+  "The keymap river grabs while the focused window is raw or suspended: only Right
+Control (keysym Control_R) with no modifiers, bound to raw-escape.")
 
 (defvar *active-bindings* nil
   "List of active river_xkb_binding_v1 proxy objects.")
@@ -241,12 +249,15 @@ call returns NIL."
         nil))))
 
 (defun press-key (key &optional seat)
-  "Run what KEY (a key designator) is bound to in *top-map*, as a press
-on SEAT: a keymap binding begins a key sequence on that keymap, any
-other binding is called through call-binding. Returns true when KEY is
-bound; an :undefined key runs nothing and returns NIL."
+  "Run what KEY (a key designator) is bound to in the first of
+active-top-keymaps that binds it, as a press on SEAT: a keymap binding
+begins a key sequence on that keymap, any other binding is called
+through call-binding. Returns true when KEY is bound; an :undefined key
+runs nothing and returns NIL."
   (let* ((key (ensure-key key))
-         (binding (keymap-lookup *top-map* key))
+         (binding (loop for map in (active-top-keymaps)
+                        for b = (keymap-lookup map key)
+                        when b return b))
          (map (binding-keymap binding)))
     (cond ((undefined-binding-p binding)
            nil)
@@ -268,8 +279,56 @@ keymap edits asks for one manage sequence. Returns T."
 
 (defun active-top-keymaps ()
   "Return the top-level keymaps whose first keys river grabs, highest
-precedence first. The one place a context mechanism adds maps."
-  (list *top-map*))
+precedence first. The one place a context mechanism adds maps. A raw
+focused window yields *raw-map* alone; a suspended one yields
+*raw-map* ahead of *top-map*."
+  (case (focused-raw-state)
+    (:raw (list *raw-map*))
+    (:suspended (list *raw-map* *top-map*))
+    (t (list *top-map*))))
+
+(defun set-window-raw-state (win state)
+  "Set WIN's raw state to STATE (NIL, :raw or :suspended), mark the key
+grabs dirty, and ask for a manage sequence so the grabs, pointer
+bindings and border follow. Returns STATE."
+  (check-type state (member nil :raw :suspended))
+  (setf (window-raw-state win) state)
+  (mark-key-grabs-dirty)
+  (request-manage-dirty)
+  state)
+
+(defun raw-escape ()
+  "Right Control on the focused window: :raw becomes :suspended, so
+the normal key and pointer bindings act on it, and :suspended becomes
+:raw again. Shows the new state with message. Returns the new state,
+or NIL when the focused window is not in raw mode."
+  (let ((win (find-if #'window-focused-p (all-windows))))
+    (case (and win (window-raw-state win))
+      (:raw
+       (set-window-raw-state win :suspended)
+       (message "raw: suspended")
+       :suspended)
+      (:suspended
+       (set-window-raw-state win :raw)
+       (message "raw: on")
+       :raw))))
+
+(defun toggle-raw-mode (&optional (win (find-if #'window-focused-p
+                                                (all-windows))))
+  "Put WIN (default: the focused window) into raw mode, or take it out
+when it is :raw or :suspended. Shows the new state with message and
+returns it; returns NIL with a message when there is no window."
+  (cond ((null win)
+         (message "no focused window")
+         nil)
+        ((window-raw-state win)
+         (set-window-raw-state win nil)
+         (message "raw: off")
+         nil)
+        (t
+         (set-window-raw-state win :raw)
+         (message "raw: on")
+         :raw)))
 
 (defun key-grab-set (&optional (maps (active-top-keymaps)))
   "Return a fresh list, without duplicates, of the keys river grabs for
@@ -300,7 +359,8 @@ up at press time, so rebinding a grabbed key needs no new grab."
             (declare (ignore args))
             (when (eq event-name :pressed)
               (format t "~&; Rhizome: key pressed: ~A~%" (key-description key))
-              (press-key key (gethash seat-proxy *seats*))))
+              (let ((*focus-cause* :key))
+                (press-key key (gethash seat-proxy *seats*)))))
           (wl:wl-proxy-hooks binding))
     (rwm:river-xkb-binding-v1.enable binding)
     (setf (gethash (cons seat-proxy key) *grabbed-keys*) binding)
@@ -466,24 +526,23 @@ build-default-top-map, which directs the writes to *default-top-map*."
   ;; MOD+J - focus next
   (define-key +xkb-key-J+ *mod*
     (lambda ()
-      (let ((outputs (all-outputs)))
-        (when outputs
-          (focus-next (first outputs))))))
+      (let ((out (current-output)))
+        (when out
+          (focus-next out)))))
 
   ;; MOD+K - focus previous
   (define-key +xkb-key-K+ *mod*
     (lambda ()
-      (let ((outputs (all-outputs)))
-        (when outputs
-          (focus-previous (first outputs))))))
+      (let ((out (current-output)))
+        (when out
+          (focus-previous out)))))
 
   ;; MOD+Space - cycle layout
   (define-key +xkb-key-Space+ *mod*
     (lambda ()
-      (let ((outputs (all-outputs)))
-        (when outputs
-          (let* ((out (first outputs))
-                 (current (output-current-layout out))
+      (let ((out (current-output)))
+        (when out
+          (let* ((current (output-current-layout out))
                  (next (case current
                          (:master-stack :even)
                          (:even :monocle)
@@ -491,19 +550,20 @@ build-default-top-map, which directs the writes to *default-top-map*."
                          (otherwise :master-stack))))
             (switch-layout out next))))))
 
-  ;; MOD+1..9 - switch to workspace N
-  ;; MOD+Shift+1..9 - move focused window to workspace N
+  ;; MOD+0..9 - switch to the workspace with that display number
+  ;; MOD+Shift+0..9 - move focused window to that workspace
+  ;; (a number the screen does not have shows a message)
   ;; (MOD+Space cycles layouts; the old Alt+1/2/3 layout bindings
   ;; were replaced by workspaces)
-  (loop for i from 1 to 9
+  (loop for i from 0 to 9
         for keysym = (+ 48 i)
-        do (let ((ws i))
+        do (let ((number i))
              (define-key keysym *mod*
                (lambda ()
-                 (switch-workspace ws)))
+                 (switch-to-workspace-number number)))
              (define-key keysym (append *mod* *mod-shift*)
                (lambda ()
-                 (move-focused-window-to-workspace ws)))))
+                 (move-focused-window-to-workspace-number number)))))
 
   ;; MOD+E - launch emacs
   (define-key +xkb-key-E+ *mod*
@@ -532,7 +592,8 @@ build-default-top-map, which directs the writes to *default-top-map*."
   ;; Ctrl+T - prefix key (StumpWM-style keychains, see prefix.lisp):
   ;;   C-t w windowlist | C-t g workspace picker | C-t x command palette
   ;;   C-t : eval       | C-t ! shell command    | C-t b toggle bar
-  ;;   C-t n/p next/prev workspace | C-t q quit rhizome
+  ;;   C-t n/p pull next/prev hidden window into the frame
+  ;;   C-t N/P next/prev workspace | C-t q quit rhizome
   ;; The prefix key is an ordinary binding of a keymap (moved at
   ;; runtime by set-prefix-key); the symbol is resolved at press time
   (define-key (car *prefix-key-binding*) (cdr *prefix-key-binding*)

@@ -35,28 +35,43 @@ focus it."
                              (request-manage-dirty)))))))))
 
 (defun workspace-list ()
-  "Interactive workspace picker."
-  (let* ((snapshot (bar-snapshot))
-         (current (getf snapshot :workspace 1))
-         (count (getf snapshot :workspace-count *workspace-count*))
-         (candidates
-           (loop for i from 1 to count
-                 collect (format nil "~A~A" i
-                                 (if (= i current) " *" "")))))
-    (prompt-open "Workspace:"
-                 :candidates candidates
-                 :on-complete
-                 (lambda (choice)
-                   (let ((n (parse-integer choice :junk-allowed t)))
-                     (when n
-                       (switch-workspace n)))))))
+  "Interactive workspace picker for the current output. Candidates show
+display numbers and names, the current workspace starred; a number or
+a name, typed or picked, switches."
+  (let ((out (current-output)))
+    (when out
+      (let* ((current (current-workspace out))
+             (candidates
+               (loop for ws from 1 to (workspace-count out)
+                     collect (format nil "~D~@[ ~A~]~:[~; *~]"
+                                     (workspace-to-display ws)
+                                     (workspace-name out ws)
+                                     (= ws current)))))
+        (prompt-open "Workspace:"
+                     :candidates candidates
+                     :on-complete
+                     (lambda (choice)
+                       (let* ((text (string-trim " *" choice))
+                              (ws (or (workspace-from-designator text out)
+                                      (workspace-from-display
+                                        (subseq text 0 (position #\Space text))))))
+                         (if (valid-workspace-p out ws)
+                             (switch-workspace ws out)
+                             (message "~A" (workspace-range-text out text))))))))))
 
-(defun command-palette ()
-  "Run a command from the command table by name."
+(defun command-palette (&optional (initial ""))
+  "Read a command line and run it through ipc-dispatch-line, as
+StumpWM's colon does. INITIAL is the starting text of the line.
+Candidates complete the command name; aliases run but are not
+candidates. Enter runs the typed line when it has arguments or names
+a command or an alias exactly, runs the selected command
+for a partial name, and runs nothing for a blank line."
   (let ((commands
           (mapcar #'string-downcase (command-names))))
     (prompt-open "Command:"
                  :candidates commands
+                 :complete-line t
+                 :initial initial
                  :on-complete
                  (lambda (choice)
                    ;; Replies show for 3 s, never over the command's
@@ -66,17 +81,58 @@ focus it."
                      (show-command-reply
                       (let ((*command-reply-seconds* 3))
                         (ipc-dispatch-line choice))
-                      serial))))))
+                      serial))))
+    ;; Set after prompt-open, which clears it for every other prompt
+    (setf *prompt-exact-names*
+          (mapcar #'string-downcase (command-alias-names)))
+    nil))
+
+(define-command :colon (output args)
+  "Open the command palette, with ARGS as the start of the command
+line. Usage: colon [text]"
+  (declare (ignore output))
+  (command-palette (format nil "~{~A~^ ~}" args))
+  nil)
+
+(defun run-shell-command-line (command)
+  "Start COMMAND with bash -c without waiting for it, show
+\"running: COMMAND\", and return that text. A blank COMMAND starts
+nothing and returns NIL."
+  (when (and command (plusp (length (string-trim " " command))))
+    (let ((reply (format nil "running: ~A" command)))
+      (message "~A" reply)
+      (launch-user-program (list "bash" "-c" command))
+      reply)))
 
 (defun run-shell-command-prompt ()
   "Prompt for a shell command and run it in the background
 (StumpWM's C-t ! equivalent)."
   (prompt-open "Shell:"
                :candidates nil
-               :on-complete
-               (lambda (command)
-                 (message "running: ~A" command)
-                 (launch-user-program (list "bash" "-c" command)))))
+               :on-complete #'run-shell-command-line))
+
+(define-command :exec (output args)
+  "Run the rest of the line as a shell command without waiting for it,
+and reply \"running: COMMAND\" (StumpWM's exec). With no argument, or
+only blanks, open the shell prompt. Usage: exec <command line>"
+  (declare (ignore output))
+  (let ((text (string-trim " " (format nil "~{~A~^ ~}" args))))
+    (if (zerop (length text))
+        (progn (run-shell-command-prompt) nil)
+        (run-shell-command-line text))))
+
+(define-command :eval (output args)
+  "Read one Lisp form from the rest of the line, evaluate it in the
+RHIZOME package, and show and reply with its printed values or the
+error text (StumpWM's eval). With no argument, open the eval prompt.
+Usage: eval <form>"
+  (declare (ignore output))
+  (let ((text (string-trim " " (format nil "~{~A~^ ~}" args))))
+    (if (zerop (length text))
+        (progn (show-eval-prompt) nil)
+        (let ((reply (eval-form-reply text)))
+          (message "~A" reply)
+          reply))))
 
 (defun select-from-menu (title items &key on-select)
   "Pop a type-to-filter selection menu and act on the choice —

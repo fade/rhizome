@@ -12,6 +12,7 @@
 (defparameter *pre-theme-palette*
   '(:border-focused "#7aa2f7"
     :border-unfocused "#404040"
+    :border-raw "#ff9e64"
     :decoration-tint "#7aa2f7"
     :decoration-shadow "#1e1e24"
     :bar-background "#1a1b26"
@@ -34,7 +35,8 @@
     :prompt-title "#7aa2f7"
     :prompt-query "#c0caf5"
     :prompt-candidate "#c0caf5"
-    :prompt-selection "#7aa2f7"
+    :prompt-selection "#503278"
+    :prompt-selected "#f0e6ff"
     :eval-background "#1a1b26"
     :eval-label "#7aa2f7"
     :eval-query "#c0caf5"
@@ -53,9 +55,20 @@
     :menu-border "#4a3a72"
     :menu-item "#c9b8e8"
     :menu-hover-background "#4b3a78"
-    :menu-hover-foreground "#f0e6ff")
+    :menu-hover-foreground "#f0e6ff"
+    :bar-background-active "#392e7a"
+    :bar-background-inactive "#1a1b26"
+    :screen-active-edge "#7aa2f7"
+    :bar-outline-active "#7aa2f7"
+    :frame-outline "#7aa2f7"
+    :frame-outline-empty "#ff9e64"
+    :titlebar-focused "#7aa2f7"
+    :titlebar-unfocused "#404040"
+    :fselect-label "#7aa2f7"
+    :dialog-notice "#ff5fd7")
   "Every element's colour as drawn before themes: the default-config
-values and the defaults written at each drawing site.")
+values and the defaults written at each drawing site. The prompt's
+selection takes the :selection role, as the launcher's does.")
 
 (defun collect-warnings (thunk)
   "Call THUNK; return the text of every warning it signals."

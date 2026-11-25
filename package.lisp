@@ -15,9 +15,13 @@
    #:execute-command
    #:find-command
    #:command-names
+   #:define-command-alias
+   #:command-alias-names
    ;; Window operations
    #:focus-window
    #:close-window
+   #:kill-client
+   #:window-unreliable-pid
    #:hide-window
    #:show-window
    #:propose-window-dimensions
@@ -30,6 +34,18 @@
    #:output-current-layout
    #:output-width
    #:output-height
+   ;; Multiple outputs
+   #:current-output
+   #:focus-output
+   #:focus-next-output
+   #:focus-previous-output
+   #:focus-output-left
+   #:focus-output-right
+   #:move-window-to-output
+   #:move-window-next-output
+   #:move-window-previous-output
+   #:move-window-output-left
+   #:move-window-output-right
    ;; Seat operations
    #:all-seats
    #:clear-focus
@@ -39,12 +55,24 @@
    #:remove-split
    #:focus-next
    #:focus-previous
+   #:focus-next-frame
+   #:focus-previous-frame
    ;; Workspaces
    #:current-workspace
    #:switch-workspace
    #:move-window-to-workspace
    #:move-focused-window-to-workspace
    #:window-workspace
+   #:workspace-count
+   #:workspace-index-base
+   #:workspace-to-display
+   #:workspace-from-display
+   #:workspace-name
+   #:workspace-label
+   #:switch-to-workspace-number
+   #:add-workspace
+   #:remove-workspace
+   #:output-connector-name
    ;; Screenshot
    #:take-screenshot
    ;; Power
@@ -127,6 +155,7 @@
    #:unfloat-window
    #:toggle-float
    #:toggle-float-focused
+   #:goto-last-dialog
    #:window-floating-p
    #:window-float-x
    #:window-float-y
@@ -142,6 +171,7 @@
    #:split-current-frame
    #:remove-current-split
    #:resize-current-split
+   #:focus-frame
    #:focus-frame-direction
    #:cycle-frame-window
    #:move-window-to-frame-direction
@@ -235,10 +265,20 @@
    #:reload-config
    #:set-window-rules
    #:config-pathname
+   ;; User modules
    #:load-module
    #:module-directory
+   ;; Where rhizome keeps its files (XDG base directories)
+   #:config-directory
+   #:data-directory
+   #:cache-directory
+   #:state-directory
+   ;; Themes
+   #:set-theme
+   #:available-theme-names
    ;; Bar
    #:run-bar
+   #:bar-switch-workspace
    #:start-bar
    #:stop-bar
    #:toggle-bar

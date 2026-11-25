@@ -57,10 +57,11 @@ context menu (menus.lisp). The modifier is the user's *mod*."
       (push binding *pointer-bindings*))))
 
 (defun enable-pointer-bindings-if-needed ()
-  "Give every seat its MOD+drag bindings and enable them. Pointer
-bindings may only be enabled during a manage sequence, so this runs
-from on-manage-sequence; it also covers seats that registered before
-a hot reload added the feature."
+  "Give every seat its MOD+drag bindings and enable them, or disable
+them while the focused window is raw, so its pointer buttons reach the
+client. Pointer bindings may only be enabled or disabled during a
+manage sequence, so this runs from on-manage-sequence; it also covers
+seats that registered before a hot reload added the feature."
   (dolist (seat (all-seats))
     (unless (gethash seat *seats-with-pointer-bindings*)
       (handler-case
@@ -69,13 +70,17 @@ a hot reload added the feature."
             (setf (gethash seat *seats-with-pointer-bindings*) t))
         (error (e)
           (format t "~&; Rhizome: error creating pointer bindings: ~A~%" e)))))
-  (unless *pointer-bindings-enabled*
-    (dolist (binding *pointer-bindings*)
-      (handler-case
-          (rwm:river-pointer-binding-v1.enable binding)
-        (error (e)
-          (format t "~&; Rhizome: error enabling pointer binding: ~A~%" e))))
-    (setf *pointer-bindings-enabled* t)))
+  (let ((wanted (not (eq (focused-raw-state) :raw))))
+    (unless (eq wanted *pointer-bindings-enabled*)
+      (dolist (binding *pointer-bindings*)
+        (handler-case
+            (if wanted
+                (rwm:river-pointer-binding-v1.enable binding)
+                (rwm:river-pointer-binding-v1.disable binding))
+          (error (e)
+            (format t "~&; Rhizome: error ~:[disabling~;enabling~] pointer binding: ~A~%"
+                    wanted e))))
+      (setf *pointer-bindings-enabled* wanted))))
 
 (defun pointer-drag-start (seat type)
   "An MOD+drag began. Placeholder: redefined by floating.lisp."
@@ -88,6 +93,12 @@ during the expose overview a click picks the window)."
   (declare (ignore win))
   nil)
 
+(defun titlebar-pressed (win seat)
+  "A window was pressed (placeholder: redefined by titlebar.lisp, where
+a press on a float's titlebar starts a move)."
+  (declare (ignore win seat))
+  nil)
+
 (defclass rhizome-seat ()
   ((proxy          :initarg :proxy          :accessor seat-proxy)
    (wl-seat-name   :initarg :wl-seat-name   :accessor seat-wl-seat-name :initform nil)
@@ -97,28 +108,48 @@ during the expose overview a click picks the window)."
    (pointer-x      :initarg :pointer-x      :accessor seat-pointer-x :initform 0)
    (pointer-y      :initarg :pointer-y      :accessor seat-pointer-y :initform 0)
    (op-pending     :initarg :op-pending     :accessor seat-op-pending :initform nil)
-   (op-state       :initarg :op-state       :accessor seat-op-state :initform nil))
+   (op-state       :initarg :op-state       :accessor seat-op-state :initform nil)
+   (focus-sent     :accessor seat-focus-sent :initform nil
+                   :documentation "Window of the last focus_window sent, or
+NIL after clear_focus or a layer shell focus event.")
+   (pointer-window :accessor seat-pointer-window :initform nil
+                   :documentation "Window proxy of the last pointer_enter,
+or NIL after pointer_leave."))
   (:documentation "Represents an input seat managed by rhizome."))
 
 (defun handle-layer-shell-seat-event (event-name &rest args)
   "Handle a river_layer_shell_seat_v1 event. :focus-none queues each
 seat's focused window again for the next manage sequence: river assigns
-the keyboard to no window when a layer surface releases it.
-:focus-exclusive and :focus-non-exclusive only log: river ignores focus
+the keyboard to no window when a layer surface releases it. While the
+prefix capture is open it queues nothing: river hands the keyboard to
+the capture once it maps, and focusing the window first only delays
+that. :focus-exclusive and :focus-non-exclusive only log: river ignores focus
 requests while an exclusive surface holds the keyboard, and a request in
-the sequence that grants non-exclusive focus keeps it from the surface."
+the sequence that grants non-exclusive focus keeps it from the surface.
+Each event writes a [focus] line naming the focused window and clears
+every seat's last-sent window: river has moved the keyboard, so the
+next focus_window is no repeat."
   (declare (ignore args))
-  (case event-name
-    (:focus-exclusive
-     (format t "~&; Rhizome: layer shell exclusive focus~%"))
-    (:focus-non-exclusive
-     (format t "~&; Rhizome: layer shell non-exclusive focus~%"))
-    (:focus-none
-     (format t "~&; Rhizome: layer shell focus none~%")
-     (handler-case
-         (reassert-seat-focus)
-       (error (e)
-         (format t "~&; Rhizome: layer shell focus none failed: ~A~%" e))))))
+  (let ((focused (focus-log-window (find-if #'window-focused-p (all-windows)))))
+    (when (member event-name '(:focus-exclusive :focus-non-exclusive :focus-none))
+      (dolist (seat (all-seats))
+        (setf (seat-focus-sent seat) nil)))
+    (case event-name
+      (:focus-exclusive
+       (focus-log "layer-exclusive" :focused focused))
+      (:focus-non-exclusive
+       (focus-log "layer-non-exclusive" :focused focused))
+      (:focus-none
+       (focus-log "layer-none" :focused focused)
+       (cond
+         ((prefix-capture-open-p)
+          (format t "~&; Rhizome: layer shell focus none, kept for the prefix capture~%"))
+         (t
+          (handler-case
+              (let ((*focus-cause* :reassert))
+                (reassert-seat-focus))
+            (error (e)
+              (format t "~&; Rhizome: layer shell focus none failed: ~A~%" e)))))))))
 
 (defun register-seat (proxy)
   "Register a new river_seat_v1 proxy and set up event handlers."
@@ -165,6 +196,117 @@ the sequence that grants non-exclusive focus keeps it from the surface."
         (error (e)
           (format t "~&; Rhizome: failed to register seat with layer shell: ~A~%" e))))))
 
+;;; --- Mouse focus policy ---
+;;;
+;;; (:pointer :focus-policy) is :click (only a click focuses) or
+;;; :sloppy (the window the pointer crosses into takes keyboard focus,
+;;; without raising). River sends pointer_enter and pointer_leave
+;;; ahead of a manage sequence, and pointer_position only inside one
+;;; when the position changed; a position change alone never starts a
+;;; manage sequence. Sloppy focus therefore acts on a pointer_enter
+;;; that arrived since the previous pass, with motion: an enter without
+;;; motion came from a layout change, a workspace switch, or a window
+;;; mapping under a still pointer, and motion without an enter stayed
+;;; inside the window already entered. A pointer warp rhizome sends
+;;; counts as neither.
+
+(defvar *pointer-focus-state* (make-hash-table :test 'eq)
+  "Per-seat pointer focus bookkeeping, a plist per seat:
+:entered is the window under the pointer, or NIL;
+:crossed is true when a pointer_enter arrived since the previous pass;
+:x and :y are the pointer position at the previous manage sequence;
+:focus is the seat's focused window when the previous pass ended;
+:warp is (X . Y) of a pointer warp sent and not yet landed, or NIL.")
+
+(defun pointer-focus-get (seat key)
+  "KEY of SEAT's pointer focus bookkeeping."
+  (getf (gethash seat *pointer-focus-state*) key))
+
+(defun pointer-focus-put (seat key value)
+  "Set KEY of SEAT's pointer focus bookkeeping to VALUE."
+  (setf (getf (gethash seat *pointer-focus-state*) key) value))
+
+(defun mouse-focus-policy ()
+  "The configured mouse focus policy, :click or :sloppy. A missing or
+unrecognized (:pointer :focus-policy) reads as :click."
+  (if (eq (config-getf '(:pointer) :focus-policy :default :click) :sloppy)
+      :sloppy
+      :click))
+
+(defun pointer-focus-suppressed-p (seat)
+  "True while a modal interaction owns input: the expose overview, a
+prompt, the eval prompt, the launcher, a menu, prefix-key capture
+(which-key included), interactive frame resize, or an interactive
+float move/resize on SEAT."
+  (or (seat-op-state seat)
+      (seat-op-pending seat)
+      (some (lambda (name) (and (boundp name) (symbol-value name)))
+            '(*expose-active* *prompt-active* *eval-prompt-active*
+              *launcher-active* *menu-active* *prefix-mode-active*
+              *iresize-active*))))
+
+(defun pointer-focus-target (seat)
+  "The managed, shown, unfocused window under SEAT's pointer, or NIL."
+  (let ((win (pointer-focus-get seat :entered)))
+    (and win
+         (window-proxy win)
+         (eq (gethash (window-proxy win) *windows*) win)
+         (not (window-hidden-p win))
+         (not (window-minimized-p win))
+         (not (window-focused-p win))
+         win)))
+
+(defun note-pointer-warp (seat x y)
+  "Record that a pointer warp to X, Y was sent for SEAT. The pass in
+which the pointer lands there takes that position as its baseline, so
+the enter and motion the warp causes take no focus."
+  (pointer-focus-put seat :warp (cons x y)))
+
+(defun pointer-focus-manage-pass ()
+  "Apply the :sloppy mouse focus policy in a manage sequence, before
+queued focus requests flush. For each seat, the window under the
+pointer takes keyboard focus, without raising, only when all hold:
+a pointer_enter arrived since the previous manage sequence;
+the pointer moved since the previous manage sequence;
+the pointer is not where a pointer warp of rhizome's put it;
+the seat's focus is what the previous pass left it as.
+Motion inside the entered window never takes focus. The last
+condition skips the sequence in which a key or command moved focus,
+because the motion that sequence reports may predate the move."
+  (let ((sloppy (eq (mouse-focus-policy) :sloppy)))
+    (dolist (seat (all-seats))
+      (let* ((x (seat-pointer-x seat))
+             (y (seat-pointer-y seat))
+             (last-x (pointer-focus-get seat :x))
+             (last-y (pointer-focus-get seat :y))
+             (moved (and last-x last-y
+                         (or (/= x last-x) (/= y last-y))))
+             (warp (pointer-focus-get seat :warp))
+             (warped (and warp (= x (car warp)) (= y (cdr warp))))
+             (crossed (pointer-focus-get seat :crossed))
+             (undisturbed (eq (seat-focused-window seat)
+                              (pointer-focus-get seat :focus)))
+             (target (pointer-focus-target seat)))
+        (when (and sloppy crossed moved (not warped) undisturbed target
+                   (not (pointer-focus-suppressed-p seat)))
+          (focus-window target seat :raise nil))
+        ;; A warp stays pending until the pointer lands on it or moves
+        ;; elsewhere
+        (when (and warp (or warped moved))
+          (pointer-focus-put seat :warp nil))
+        (pointer-focus-put seat :crossed nil)
+        (pointer-focus-put seat :x x)
+        (pointer-focus-put seat :y y)
+        (pointer-focus-put seat :focus (seat-focused-window seat))))))
+
+(defun pointer-window-label (window-proxy)
+  "Return the [focus] value for WINDOW-PROXY: the managed window it
+names, else its object id, else none."
+  (let ((win (and window-proxy (gethash window-proxy *windows*))))
+    (cond (win (focus-log-window win))
+          (window-proxy (format nil "~(~A~)" (focus-log-proxy-id window-proxy)))
+          (t "none"))))
+
 (defun handle-seat-event (seat event-name &rest args)
   "Dispatch river_seat_v1 events for SEAT."
   (case event-name
@@ -180,12 +322,22 @@ the sequence that grants non-exclusive focus keeps it from the surface."
              (seat-pointer-y seat) y)))
 
     (:pointer-enter
+     ;; Recorded for the mouse focus policy, which acts on it in the
+     ;; manage sequence that follows (pointer-focus-manage-pass)
      (destructuring-bind (window-proxy) args
-       (declare (ignore window-proxy))
-       nil))
+       (pointer-focus-put seat :entered (gethash window-proxy *windows*))
+       (pointer-focus-put seat :crossed t)
+       (setf (seat-pointer-window seat) window-proxy)
+       (focus-log "pointer-enter"
+                  :seat (focus-log-seat seat)
+                  :window (pointer-window-label window-proxy))))
 
     (:pointer-leave
-     nil)
+     (pointer-focus-put seat :entered nil)
+     (focus-log "pointer-leave"
+                :seat (focus-log-seat seat)
+                :window (pointer-window-label (seat-pointer-window seat)))
+     (setf (seat-pointer-window seat) nil))
 
     (:window-interaction
      (destructuring-bind (window-proxy) args
@@ -195,10 +347,13 @@ the sequence that grants non-exclusive focus keeps it from the surface."
            ;; this window so the WM can give it keyboard focus.
            ;; Actually send the focus request (previously only the
            ;; internal slot was updated, so clicks never moved focus).
-           (focus-window win seat)
+           (let ((*focus-cause* :pointer))
+             (focus-window win seat))
            ;; Expose: a click during the overview picks the window
            ;; (redefined by expose.lisp, which loads later)
            (expose-clicked win)
+           ;; A press on a float's titlebar drags it
+           (titlebar-pressed win seat)
            (request-manage-dirty)))))
 
     (:op-delta
@@ -253,18 +408,26 @@ the sequence that grants non-exclusive focus keeps it from the surface."
 
 (defun setup-keyboard-handler (seat keyboard)
   "Set up event handler for wl_keyboard key events."
-  (declare (ignore seat))
   (push (lambda (event-name &rest args)
           (case event-name
             (:keymap nil)
             (:enter
-             (format t "~&; Rhizome [debug]: keyboard enter surface~%"))
+             (destructuring-bind (serial surface &rest keys) args
+               (declare (ignore serial keys))
+               (focus-log "wm-keyboard-enter"
+                          :seat (focus-log-seat seat)
+                          :surface (focus-log-proxy-id surface))))
             (:leave
-             (format t "~&; Rhizome [debug]: keyboard leave surface~%"))
+             (destructuring-bind (serial surface) args
+               (declare (ignore serial))
+               (focus-log "wm-keyboard-leave"
+                          :seat (focus-log-seat seat)
+                          :surface (focus-log-proxy-id surface))))
             (:key
              (destructuring-bind (serial time key state) args
                (declare (ignore serial time))
-               (let ((keysym (evdev-to-xkb key *keyboard-shift-p*)))
+               (let ((keysym (evdev-to-xkb key *keyboard-shift-p*))
+                     (*focus-cause* :key))
                  (when *prompt-active*
                    (format t "~&; Rhizome [debug]: prompt key keysym=~A state=~A~%"
                            keysym state))
@@ -422,6 +585,12 @@ it stays on keys it does not change, so Shift+Return is \"S-Return\"."
   "Clear keyboard focus on SEAT. clear_focus is manage-sequence state:
 the request is queued for the next manage sequence, and one is
 requested."
+  (when (seat-focused-window seat)
+    (focus-log "focus"
+               :seat (focus-log-seat seat)
+               :from (focus-log-window (seat-focused-window seat))
+               :to "none"
+               :cause *focus-cause*))
   (queue-focus-request nil seat)
   (setf (seat-focused-window seat) nil)
   (request-manage-dirty))

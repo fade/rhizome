@@ -158,6 +158,18 @@ the output's other workspaces keep theirs."
   "Cycle to the previous window in the current frame."
   (cycle-frame-window output (current-workspace output) -1))
 
+(defun focus-next-frame (output)
+  "Focus the next frame of the current workspace in tree order,
+wrapping, empty frames included unless (:frames (:cycle-skips-empty t))
+is set (StumpWM's fnext). Returns the frame focused, or NIL."
+  (cycle-frame output (current-workspace output) 1))
+
+(defun focus-previous-frame (output)
+  "Focus the previous frame of the current workspace in tree order,
+wrapping, empty frames included unless (:frames (:cycle-skips-empty t))
+is set (StumpWM's fprev). Returns the frame focused, or NIL."
+  (cycle-frame output (current-workspace output) -1))
+
 ;;; --- Manage/render sequence integration ---
 
 (defun gaps-inner ()
@@ -174,9 +186,13 @@ tiled window (Hyprland-style breathing room; 0 = flush)."
             (max 1 (- h (* 2 i))))))
 
 (defun apply-layout-for-output (output)
-  "Manage-sequence pass for OUTPUT: stamp new windows onto this
-output/workspace, let the frame tree propose dimensions, and let
-floats manage themselves."
+  "Manage-sequence pass for OUTPUT: float new dialogs, stamp new
+windows onto this output/workspace, let the frame tree propose
+dimensions, and let floats manage themselves."
+  ;; Launched windows keep their launch output and workspace over
+  ;; rules applied after the launch matched them
+  (launch-targets-assert)
+  (float-new-dialogs)
   (let* ((workspace (current-workspace output))
          (assigned (remove-if
                      (lambda (win)
@@ -187,11 +203,13 @@ floats manage themselves."
                                 (not (eql (window-workspace win)
                                           workspace)))))
                      (all-windows)))
+         ;; Unplaced windows open on the arrival output only
          (unassigned (remove-if
                        (lambda (win)
                          (or (window-minimized-p win)
                              (window-floating-p win)
-                             (window-output win)))
+                             (window-output win)
+                             (not (window-arrives-on-p win output))))
                        (all-windows)))
          (wins (append assigned unassigned)))
     ;; Stamp windows onto this output and workspace (idempotent)

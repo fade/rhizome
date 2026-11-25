@@ -9,7 +9,8 @@
 (defparameter *message-state* nil
   "Surface state hash for the visible message.")
 (defparameter *message-expiry* 0
-  "Universal time when the current message hides.")
+  "Universal time when the current message hides, or NIL for a message
+that stays until it is hidden or replaced.")
 (defparameter *message-width* 700)
 (defparameter *message-height* 22)
 (defparameter *last-message* nil
@@ -32,15 +33,33 @@
 (defvar *message-serial* 0
   "Number of messages shown so far; show-message increments it.")
 
-(defun show-message (text &optional (seconds 3))
-  "Show TEXT on screen for SECONDS (default 3). If a message is
-already showing, replace it. Newlines start new lines."
+(defvar *message-color* nil
+  "Text colour of the visible message as a \"#rrggbb\" string, or NIL
+for the :message-text theme element.")
+
+(defun show-message (text &optional (seconds 3) color)
+  "Show TEXT on screen for SECONDS (default 3; NIL keeps it until it is
+hidden or replaced), on the current output,
+drawn in COLOR (a \"#rrggbb\" string; NIL for the :message-text
+theme element).
+If a message is already showing there, replace it; one showing on
+another output is hidden first. Newlines start new lines."
   (incf *message-serial*)
-  (setf *last-message* text)
+  (setf *last-message* text
+        *message-color* color)
   (unless (and *compositor* *shm* *layer-shell*)
     (format t "~&; Rhizome: ~A~%" text)
     (return-from show-message))
-  (setf *message-expiry* (+ (get-universal-time) seconds))
+  (let ((output (layer-surface-output)))
+    (when (and *message-state*
+               (not (eq (gethash :wl-output *message-state*) output)))
+      (message-hide))
+    (setf *message-expiry* (and seconds (+ (get-universal-time) seconds)))
+    (show-message-surface text output)))
+
+(defun show-message-surface (text output)
+  "Render TEXT into the message surface, creating the surface on
+wl_output OUTPUT when none exists (NIL leaves the output to river)."
   (let ((height (message-height-for text)))
     (if *message-state*
         (if (and (gethash :shm-ptr *message-state*)
@@ -62,12 +81,13 @@ already showing, replace it. Newlines start new lines."
           (setf *message-state* state
                 *message-height* height)
           ;; The render helpers expect the global wl_shm in the state hash
-          (setf (gethash :shm state) *shm*)
+          (setf (gethash :shm state) *shm*
+                (gethash :wl-output state) output)
           (let ((surface (wl:wl-compositor.create-surface *compositor*)))
             (setf (gethash :surface state) surface)
             (let ((layer-surface
                     (rwm:zwlr-layer-shell-v1.get-layer-surface
-                      *layer-shell* surface nil :top "rhizome-message")))
+                      *layer-shell* surface output :top "rhizome-message")))
               (setf (gethash :layer-surface state) layer-surface)
               (push (lambda (event-name &rest args)
                       (case event-name
@@ -102,7 +122,10 @@ already showing, replace it. Newlines start new lines."
             (multiple-value-bind (br bg bb) (theme-rgb :message-background)
               (rhizome-rounded-clear ptr width height br bg bb
                                      :border :message-border))
-            (multiple-value-bind (ar ag ab) (theme-rgb :message-text)
+            (multiple-value-bind (ar ag ab)
+                (if *message-color*
+                    (parse-hex-color *message-color*)
+                    (theme-rgb :message-text))
               (loop for line in (message-lines text)
                     for i from 0
                     do (bar-draw-text ptr width height line
@@ -142,6 +165,7 @@ already showing, replace it. Newlines start new lines."
 (defun message-drain ()
   "Hide the message when its expiry passes. Called from the main loop."
   (when (and *message-state*
+             *message-expiry*
              (>= (get-universal-time) *message-expiry*))
     (message-hide)))
 

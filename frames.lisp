@@ -93,21 +93,23 @@ full-screen frame (the StumpWM default — split from there)."
 
 (defun current-frame-for (output workspace)
   "The frame commands act on: the focused window's frame when its
-window lives on this workspace, else the stored pointer, else the
-first leaf."
+window lives on this workspace and that frame is a leaf of the tree,
+else the stored pointer, else the first leaf."
   (let* ((key (frame-key output workspace))
          (root (frame-tree-for output workspace))
+         (leaves (frame-leaves root))
          (stored (gethash key *current-frames*))
          (focused (find-if #'window-focused-p (all-windows))))
     (or (and focused
              (window-frame focused)
              (eq (window-output focused) output)
              (eql (window-workspace focused) workspace)
+             (member (window-frame focused) leaves :test #'eq)
              (window-frame focused))
         (and stored
-             (member stored (frame-leaves root))
+             (member stored leaves)
              stored)
-        (first (frame-leaves root)))))
+        (first leaves))))
 
 ;;; --- Tree editing ---
 
@@ -237,12 +239,16 @@ usable). No-op at the root."
 ;;; --- Growing a frame into its neighbours ---
 ;;;
 ;;; grow-current-frame absorbs the one frame that shares the current
-;;; frame's whole edge on one side; grow-current-frame-to-edge absorbs
-;;; every frame between that edge and the screen edge. The absorbed
-;;; frames' windows queue behind the shown window. Only the subtree
-;;; under the lowest split holding every frame involved is rebuilt:
-;;; a new split whose rectangle matches an old one takes its
-;;; dividing line and user mark when that line is still valid.
+;;; frame's whole edge on one side; past 3/4 of the axis it grows to
+;;; the screen edge instead, as grow-current-frame-to-edge does.
+;;; grow-current-frame-to-edge absorbs every frame between that edge
+;;; and the screen edge. The absorbed frames' windows queue behind the
+;;; shown window. Only the subtree under the lowest split holding every
+;;; frame involved is rebuilt: a new split whose rectangle matches an
+;;; old one takes its dividing line and user mark when that line is
+;;; still valid. A frame spanning the whole tree on the growth axis has
+;;; nothing to absorb, so grow-current-frame and
+;;; grow-current-frame-to-edge halve it.
 
 (defun frame-direction-axes (direction)
   "For DIRECTION, return (values AXIS CROSS SIGN): the axis the frame
@@ -342,12 +348,14 @@ is marked as a user split when one of OLD-NODES was."
                          r))
                      items)))))
 
-(defun absorb-frames (output workspace frame absorbed new-rect)
+(defun absorb-frames (output workspace frame absorbed new-rect
+                      &key quiet)
   "Grow FRAME to NEW-RECT (x y w h), removing the ABSORBED leaves and
 queueing their windows, in order, behind FRAME's own. Rebuilds only
 the subtree under the lowest split holding FRAME and every absorbed
-leaf. Returns T, or shows a message and returns NIL, changing nothing,
-when the remaining frames form no split tree."
+leaf. Returns T, or returns NIL, changing nothing, when the remaining
+frames form no split tree; unless QUIET, that refusal shows a
+message."
   (let* ((lca (loop for node = (frame-parent frame) then (frame-parent node)
                     while node
                     when (subsetp absorbed (frame-leaves node))
@@ -360,7 +368,8 @@ when the remaining frames form no split tree."
          (subtree (build-subtree-from-leaves items
                                              (frame-internal-nodes lca))))
     (unless subtree
-      (message "cannot grow: the result is not a split tree")
+      (unless quiet
+        (message "cannot grow: the result is not a split tree"))
       (return-from absorb-frames nil))
     ;; The absorbed frames' windows queue behind FRAME's own
     (let ((moved (loop for leaf in absorbed append (frame-windows leaf))))
@@ -420,23 +429,114 @@ facing edge lies on FRAME's edge."
       (list lo (frame-y frame) (- hi lo) (frame-height frame))
       (list (frame-x frame) lo (frame-width frame) (- hi lo))))
 
+(defun frame-spans-axis-p (frame root axis)
+  "T when FRAME covers ROOT's whole extent along AXIS (:x or :y)."
+  (equal (multiple-value-list (frame-span frame axis))
+         (multiple-value-list (frame-span root axis))))
+
+(defun halve-frame-toward (output workspace frame direction)
+  "Split leaf FRAME in half across DIRECTION's axis and move its shown
+window into the half on the DIRECTION side, which becomes the current
+frame. The other half keeps the remaining windows, starting with the
+one queued after the shown window. The split is user-made, so an empty
+half stays. Returns T. Shows a message and returns NIL, changing
+nothing, when FRAME holds no window."
+  (let ((shown (frame-current-window frame)))
+    (unless shown
+      (message "cannot grow ~A: the frame is empty"
+               (string-downcase (symbol-name direction)))
+      (return-from halve-frame-toward nil))
+    (multiple-value-bind (axis cross sign) (frame-direction-axes direction)
+      (declare (ignore cross))
+      (split-frame frame (if (eq axis :x) :horizontal :vertical) 1/2)
+      (setf (frame-user-split frame) t)
+      (let* ((windows (frame-windows frame))
+             (tail (member shown windows))
+             (others (append (rest tail) (ldiff windows tail)))
+             (target (if (plusp sign)
+                         (frame-second-child frame)
+                         (frame-first-child frame)))
+             (vacated (frame-sibling target)))
+        (setf (frame-windows frame) nil
+              (frame-windows target) (list shown)
+              (window-frame shown) target
+              (frame-windows vacated) others)
+        (dolist (win others)
+          (setf (window-frame win) vacated))
+        (setf (gethash (frame-key output workspace) *current-frames*) target)
+        (request-manage-dirty)
+        t))))
+
+(defun grow-frame-to-screen-edge (output workspace frame root direction
+                                  &key quiet)
+  "Grow leaf FRAME to ROOT's edge in DIRECTION, absorbing every frame in
+the way; their windows queue behind FRAME's own, nearest frame first.
+Returns T. Returns NIL, changing nothing, when no frame lies that way,
+when a frame in the way extends past FRAME's sides, or when the
+result would form no split tree; unless QUIET, the last two show a
+message."
+  (let ((in-way (frames-beyond-edge frame (frame-leaves root) direction))
+        (side (string-downcase (symbol-name direction))))
+    (multiple-value-bind (axis cross sign) (frame-direction-axes direction)
+      (multiple-value-bind (clo chi) (frame-span frame cross)
+        (cond
+          ((null in-way) nil)
+          ((find-if (lambda (leaf)
+                      (multiple-value-bind (nclo nchi) (frame-span leaf cross)
+                        (or (< nclo clo) (> nchi chi))))
+                    in-way)
+           (unless quiet
+             (message "cannot grow ~A to edge: a frame in the way overhangs ~
+                       the ~A"
+                      side (if (eq axis :x) "top or bottom" "sides")))
+           nil)
+          (t
+           (multiple-value-bind (lo hi) (frame-span frame axis)
+             (multiple-value-bind (rlo rhi) (frame-span root axis)
+               (absorb-frames
+                output workspace frame
+                ;; Nearest frame first, ties in layout order
+                (stable-sort (copy-list in-way) #'<
+                             :key (lambda (leaf)
+                                    (multiple-value-bind (nlo nhi)
+                                        (frame-span leaf axis)
+                                      (if (plusp sign) nlo (- nhi)))))
+                (if (plusp sign)
+                    (frame-rect-along frame axis lo rhi)
+                    (frame-rect-along frame axis rlo hi))
+                :quiet quiet)))))))))
+
 (defun grow-current-frame (output workspace direction)
   "Grow the current frame into the frame beside it in DIRECTION (:left
 :right :up :down). The neighbour must share the current frame's whole
 edge on that side; it is removed and its windows queue behind the
-shown window. Returns T. Shows a message and returns NIL, changing
-nothing, when no frame lies that way, when the frames there do not
-line up with the edge, or when the result would form no split tree."
+shown window. Past 3/4 of DIRECTION's axis the frame grows to the
+screen edge, as grow-current-frame-to-edge does: a strip under 1/4 of
+the axis is too thin to hold a program. When that growth is refused,
+the frame grows into the neighbour. With no frame that way, a frame
+spanning the whole screen on DIRECTION's axis splits in half (see
+halve-frame-toward). Returns T. Shows a message and returns NIL,
+changing nothing, when the frame only touches the screen edge, when
+it spans the screen but is empty, when the frames there do not line
+up with the edge, or when the result would form no split tree."
   (let* ((frame (current-frame-for output workspace))
+         (root (frame-tree-for output workspace))
          (touching (frames-beyond-edge
-                    frame (frame-leaves (frame-tree-for output workspace))
+                    frame (frame-leaves root)
                     direction :touching t))
          (side (string-downcase (symbol-name direction))))
     (multiple-value-bind (axis cross) (frame-direction-axes direction)
       (cond
+        ((and (null touching) (frame-spans-axis-p frame root axis))
+         (halve-frame-toward output workspace frame direction))
         ((null touching)
-         (message "cannot grow ~A: no frame there" side)
+         (message "cannot grow ~A: constrained by the screen edge" side)
          nil)
+        ((and (multiple-value-bind (lo hi) (frame-span frame axis)
+                (multiple-value-bind (rlo rhi) (frame-span root axis)
+                  (> (* 4 (- hi lo)) (* 3 (- rhi rlo)))))
+              (grow-frame-to-screen-edge output workspace frame root direction
+                                         :quiet t)))
         ((rest touching)
          (message "cannot grow ~A: ~D frames share that edge"
                   side (length touching))
@@ -458,42 +558,25 @@ line up with the edge, or when the result would form no split tree."
 (defun grow-current-frame-to-edge (output workspace direction)
   "Grow the current frame to the screen edge in DIRECTION (:left :right
 :up :down), absorbing every frame in the way; their windows queue
-behind the shown window, nearest frame first. Returns T. Shows a
-message and returns NIL, changing nothing, when the frame already
-reaches that edge, when a frame in the way extends past the current
-frame's sides, or when the result would form no split tree."
+behind the shown window, nearest frame first. A frame spanning the
+whole screen on DIRECTION's axis splits in half instead (see
+halve-frame-toward). Returns T. Shows a message and returns NIL,
+changing nothing, when the frame only touches that screen edge, when
+a frame in the way extends past the current frame's sides, or when
+the result would form no split tree."
   (let* ((frame (current-frame-for output workspace))
          (root (frame-tree-for output workspace))
-         (in-way (frames-beyond-edge frame (frame-leaves root) direction))
-         (side (string-downcase (symbol-name direction))))
-    (multiple-value-bind (axis cross sign) (frame-direction-axes direction)
-      (multiple-value-bind (clo chi) (frame-span frame cross)
-        (cond
-          ((null in-way)
-           (message "cannot grow ~A: already at the screen edge" side)
-           nil)
-          ((find-if (lambda (leaf)
-                      (multiple-value-bind (nclo nchi) (frame-span leaf cross)
-                        (or (< nclo clo) (> nchi chi))))
-                    in-way)
-           (message "cannot grow ~A to edge: a frame in the way overhangs ~
-                     the ~A"
-                    side (if (eq axis :x) "top or bottom" "sides"))
-           nil)
-          (t
-           (multiple-value-bind (lo hi) (frame-span frame axis)
-             (multiple-value-bind (rlo rhi) (frame-span root axis)
-               (absorb-frames
-                output workspace frame
-                ;; Nearest frame first, ties in layout order
-                (stable-sort (copy-list in-way) #'<
-                      :key (lambda (leaf)
-                             (multiple-value-bind (nlo nhi)
-                                 (frame-span leaf axis)
-                               (if (plusp sign) nlo (- nhi)))))
-                (if (plusp sign)
-                    (frame-rect-along frame axis lo rhi)
-                    (frame-rect-along frame axis rlo hi)))))))))))
+         (in-way (frames-beyond-edge frame (frame-leaves root) direction)))
+    (cond
+      ((and (null in-way)
+            (frame-spans-axis-p frame root (frame-direction-axes direction)))
+       (halve-frame-toward output workspace frame direction))
+      ((null in-way)
+       (message "cannot grow ~A: constrained by the screen edge"
+                (string-downcase (symbol-name direction)))
+       nil)
+      (t
+       (grow-frame-to-screen-edge output workspace frame root direction)))))
 
 ;;; --- Focus ---
 
@@ -535,19 +618,106 @@ nearest in the raw direction."
           (or (find-if #'overlaps-p sorted)
               (first sorted)))))))
 
+(defun frames-focus-empty-p ()
+  "True when (:frames (:focus-empty t)) lets frame focus move into an
+empty frame."
+  (and (config-getf '(:frames) :focus-empty :default nil) t))
+
+(defun frames-cycle-skips-empty-p ()
+  "True when (:frames (:cycle-skips-empty t)) makes fnext and fprev pass
+over frames that hold no unminimized window."
+  (and (config-getf '(:frames) :cycle-skips-empty :default nil) t))
+
+(defun workspace-frame-leaf (output workspace index)
+  "The leaf frame at 0-based INDEX in layout order of WORKSPACE's tree
+on OUTPUT, or NIL when the tree has fewer leaves."
+  (and (integerp index)
+       (>= index 0)
+       (nth index (frame-leaves (frame-tree-for output workspace)))))
+
+(defun frame-focus-window (frame)
+  "The window focusing FRAME gives keyboard focus to: its current
+window unless minimized, else its first unminimized window, else NIL."
+  (let ((current (frame-current-window frame)))
+    (if (and current (not (window-minimized-p current)))
+        current
+        (find-if-not #'window-minimized-p (frame-windows frame)))))
+
+(defun clear-keyboard-focus ()
+  "Unfocus every window and queue a focus clear on every seat."
+  (dolist (win (all-windows))
+    (setf (window-focused-p win) nil))
+  (dolist (seat (all-seats))
+    (clear-focus seat)))
+
+(defun focus-frame (output workspace frame)
+  "Make FRAME the current frame of WORKSPACE on OUTPUT and move keyboard
+focus with it: every seat focuses (frame-focus-window FRAME), or, when
+FRAME holds no such window, keyboard focus clears, so a new window
+opens in FRAME under the :focused placement entry. OUTPUT becomes the
+output holding keyboard focus either way. Returns FRAME, or
+NIL with nothing changed when OUTPUT does not show WORKSPACE or FRAME
+is not a leaf of its tree."
+  (when (and (eql (current-workspace output) workspace)
+             (member frame (frame-leaves (frame-tree-for output workspace))
+                     :test #'eq))
+    (setf (gethash (frame-key output workspace) *current-frames*) frame)
+    (note-keyboard-output output)
+    (let ((win (frame-focus-window frame)))
+      (if win
+          (dolist (seat (all-seats))
+            (focus-window win seat))
+          (clear-keyboard-focus)))
+    (request-manage-dirty)
+    frame))
+
+(defun cycle-frame (output workspace &optional (delta 1))
+  "Focus the leaf DELTA steps from the current frame of WORKSPACE on
+OUTPUT, in tree order and wrapping, through focus-frame. An empty
+frame is a stop like any other, unless (:frames (:cycle-skips-empty t))
+is set: then focus moves to the nearest leaf in the direction of DELTA
+that has a frame-focus-window, passing over empty leaves.
+Returns the frame focused, or NIL with nothing changed when the tree
+has a single leaf or, when skipping empty frames, no other leaf holds
+an unminimized window."
+  (let ((leaves (frame-leaves (frame-tree-for output workspace))))
+    (when (cdr leaves)
+      (let* ((count (length leaves))
+             (pos (or (position (current-frame-for output workspace) leaves
+                                :test #'eq)
+                      0))
+             (target
+               (if (frames-cycle-skips-empty-p)
+                   (let ((step (if (minusp delta) -1 1)))
+                     (loop for k from 1 below count
+                           for leaf = (nth (mod (+ pos (* k step)) count)
+                                           leaves)
+                           when (frame-focus-window leaf)
+                             return leaf))
+                   (nth (mod (+ pos delta) count) leaves))))
+        (when target
+          (focus-frame output workspace target))))))
+
 (defun focus-frame-direction (output workspace direction)
   "Move frame focus one step in DIRECTION. If the target frame holds
-windows, the nearest one takes keyboard focus."
+windows, the nearest one takes keyboard focus. An empty target takes
+focus only under (:frames (:focus-empty t)), through focus-frame;
+otherwise only the stored current-frame pointer moves."
   (let* ((root (frame-tree-for output workspace))
          (target (frame-at-direction (current-frame-for output workspace)
                                      direction (frame-leaves root))))
     (when target
-      (setf (gethash (frame-key output workspace) *current-frames*) target)
-      (let ((win (frame-current-window target)))
-        (when win
-          (dolist (seat (all-seats))
-            (focus-window win seat))))
-      (request-manage-dirty))))
+      (if (and (null (frame-focus-window target))
+               (frames-focus-empty-p))
+          (focus-frame output workspace target)
+          (progn
+            (setf (gethash (frame-key output workspace) *current-frames*)
+                  target)
+            (let ((win (frame-current-window target)))
+              (when win
+                (dolist (seat (all-seats))
+                  (focus-window win seat))))
+            (request-manage-dirty))))))
 
 (defun move-window-to-frame-direction (output workspace direction)
   "Move the focused window to the frame in DIRECTION (StumpWM's
@@ -598,7 +768,7 @@ With a single window this is a no-op."
            (focus-window win seat))
          (request-manage-dirty))))
 
-(defun pull-window-by-number (n &optional (output (first (all-outputs)))
+(defun pull-window-by-number (n &optional (output (current-output))
                                    (workspace (current-workspace output)))
   "Pull the window with number N into the current frame
 (StumpWM's pull N)."
@@ -763,8 +933,7 @@ round-robin (StumpWM's fclear)."
     (make-pathname :name (string-downcase (string name))
                    :type "lisp"
                    :directory '(:relative "frame-dumps"))
-    (merge-pathnames #P".local/share/rhizome/"
-                     (rhizome-home))))
+    (data-directory)))
 
 (defun frame-tree-to-sexp (root)
   "Serialize the frame tree ROOT to a readable sexp (window numbers
@@ -1151,12 +1320,24 @@ survives, so new windows always have a place to land."
           (when (eq (gethash key *current-frames*) empty)
             (setf (gethash key *current-frames*) sibling)))))))
 
+(defun window-in-frame-tree-p (win output workspace)
+  "T when WIN's frame is a leaf of the workspace's tree and lists WIN."
+  (let ((frame (window-frame win)))
+    (and frame
+         (member frame (frame-leaves (frame-tree-for output workspace))
+                 :test #'eq)
+         (member win (frame-windows frame) :test #'eq)
+         t)))
+
 (defun frames-manage-decisions (output workspace wins)
   "Manage-sequence decisions for the workspace's frame tree: clean up
 windows that died or moved, prune empty frames as
 (:frames (:prune-empty ...)) allows (their neighbours grow; expose
 suspends pruning), adopt frameless windows into the current frame, and
-propose each leaf's visible window its rectangle."
+propose each leaf's visible window its rectangle.
+A tiled window still outside a leaf after adoption (its frame left the
+tree, or no longer lists it) is adopted again and logged as
+\"; Rhizome: re-placed window <app-id>: saved frame no longer exists\"."
   (let* ((root (frame-tree-for output workspace))
          (leaves (frame-leaves root)))
     ;; Drop dead windows and windows whose frame moved elsewhere
@@ -1178,9 +1359,23 @@ propose each leaf's visible window its rectangle."
         (if (floating-workspace-p output workspace)
             (float-adopt-window win output workspace)
             (frame-adopt-window win output workspace))))
+    ;; Invariant: every tiled window shown here sits in a leaf.
+    ;; Adoption above skips a window that still holds a stale frame;
+    ;; without this pass it stays unsized and unplaced.
+    (unless (floating-workspace-p output workspace)
+      (dolist (win wins)
+        (unless (or (window-floating-p win)
+                    (window-minimized-p win)
+                    (window-in-frame-tree-p win output workspace))
+          (frame-remove-window win)
+          (frame-adopt-window win output workspace)
+          (format t "~&; Rhizome: re-placed window ~A: ~
+                     saved frame no longer exists~%"
+                  (or (window-app-id win) (window-title win) win)))))
     ;; Each frame proposes its rectangle for its visible window,
-    ;; inset by the configured gap (:gaps :inner)
-    (dolist (leaf leaves)
+    ;; inset by the configured gap (:gaps :inner). Leaves are read
+    ;; after adoption: a split replaces a leaf.
+    (dolist (leaf (frame-leaves (frame-tree-for output workspace)))
       (let ((win (frame-current-window leaf)))
         (when (and win (not (window-minimized-p win)))
           (multiple-value-bind (_x _y w h)
@@ -1195,15 +1390,18 @@ propose each leaf's visible window its rectangle."
 visible window at its rectangle, show it if hidden, and stamp its
 position. Returns the list of rendered (visible) windows so the
 render pass can exclude them from its hide logic."
-  (let* ((root (frame-tree-for output workspace))
-         (leaves (frame-leaves root))
-         (rendered nil))
-    ;; Adopt frameless windows even in a bare render pass (e.g. the
-    ;; first pass after a hot reload, before any manage sequence)
+  (let ((root (frame-tree-for output workspace))
+        (rendered nil))
+    ;; A frameless window can reach a render pass before the manage
+    ;; pass that adopts it (after a hot reload, or an unfloat). Adopt
+    ;; it the same way, so an occupied frame splits instead of hiding
+    ;; its window, and request the manage pass that sizes the result.
     (dolist (win wins)
       (unless (window-frame win)
-        (frame-push-window win (current-frame-for output workspace))))
-    (dolist (leaf leaves)
+        (frame-adopt-window win output workspace)
+        (request-manage-dirty)))
+    ;; Leaves are read after adoption: a split replaces a leaf
+    (dolist (leaf (frame-leaves root))
       (let* ((win (frame-current-window leaf))
              (i (min (gaps-inner)
                      (floor (frame-width leaf) 2)
@@ -1220,9 +1418,9 @@ render pass can exclude them from its hide logic."
           (setf (window-x win) x
                 (window-y win) y)
           (multiple-value-bind (r g b a)
-              (theme-border-rgba32 (window-focused-p win))
+              (window-border-rgba32 win)
             (set-window-borders win '(:top :bottom :left :right)
-                                (if (window-focused-p win) 2 1)
+                                (window-border-width win)
                                 r g b a))
           ;; Show only on transition: river treats every show/hide
           ;; as a state change and starts a new sequence for it.

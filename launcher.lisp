@@ -153,10 +153,14 @@ De-duplicates by display name (first occurrence wins)."
 
 ;;; --- Frecency: most-used apps first (the fuzzel killer feature) ---
 
-(defparameter *launcher-history-path*
-  (merge-pathnames #P".local/share/rhizome/launcher-history.sexp"
-                   (rhizome-home))
-  "Launch counts by display name. LET-bindable for tests.")
+(defparameter *launcher-history-path* nil
+  "Launch counts by display name, or NIL for launcher-history.sexp in
+the state directory. LET-bindable for tests.")
+
+(defun launcher-history-path ()
+  "Pathname of the launch history file."
+  (or *launcher-history-path*
+      (merge-pathnames #P"launcher-history.sexp" (state-directory))))
 
 (defparameter *launcher-history* (make-hash-table :test #'equal)
   "Display name → plist (:count N :last universal-time).")
@@ -164,9 +168,9 @@ De-duplicates by display name (first occurrence wins)."
 (defun launcher-history-load ()
   "Read launch history. Missing file = nothing launched yet."
   (handler-case
-      (when (probe-file *launcher-history-path*)
+      (when (probe-file (launcher-history-path))
         (clrhash *launcher-history*)
-        (with-open-file (s *launcher-history-path*)
+        (with-open-file (s (launcher-history-path))
           (dolist (entry (read s))
             (setf (gethash (car entry) *launcher-history*)
                   (cdr entry)))))
@@ -179,14 +183,14 @@ De-duplicates by display name (first occurrence wins)."
       (let ((entries
               (loop for name being the hash-keys of *launcher-history*
                     collect (cons name (gethash name *launcher-history*)))))
-        (ensure-directories-exist *launcher-history-path*)
-        (let ((tmp (merge-pathnames "launcher-history.sexp.tmp"
-                                    *launcher-history-path*)))
+        (let* ((path (launcher-history-path))
+               (tmp (merge-pathnames "launcher-history.sexp.tmp" path)))
+          (ensure-directories-exist path)
           (with-open-file (s tmp :direction :output :if-exists :supersede)
             (write entries :stream s :readably t))
-          (when (probe-file *launcher-history-path*)
-            (delete-file *launcher-history-path*))
-          (rename-file tmp *launcher-history-path*)))
+          (when (probe-file path)
+            (delete-file path))
+          (rename-file tmp path)))
     (error (e)
       (format t "~&; Rhizome: launcher history save failed: ~A~%" e))))
 
@@ -834,14 +838,16 @@ BGRA color (premultiplied: RGB scaled by A)."
     (loop for i below (* width height) do
       (setf (cffi:mem-aref ptr :unsigned-int i) pixel))))
 
-(defun launcher-draw-text-shm (ptr width text x y r g b)
-  "Draw TEXT at (X, Y) directly to shm with color (R, G, B).
+(defun launcher-draw-text-shm (ptr width text x y r g b &key bold underline)
+  "Draw TEXT at (X, Y) directly to shm with color (R, G, B), bold
+and underlined when BOLD and UNDERLINE are true.
 Delegates to the font module (TrueType or the 8x16 bitmap
 fallback); the buffer is premultiplied ARGB, so the text color is
 scaled by the launcher's surface alpha down in the font module."
   (font-ensure-initialized)
   (font-draw-text ptr width *launcher-height* text x y r g b
-                  :alpha (launcher-surface-alpha)))
+                  :alpha (launcher-surface-alpha)
+                  :bold bold :underline underline))
 
 (defun launcher-icon-size ()
   "The launcher's rendered icon size ((:launcher :icon-size))."
@@ -902,47 +908,40 @@ row. Reuses the bar's icon discovery/scaling (bar.lisp)."
   "The launcher's corner radius (px) — the fuzzel look."
   (config-getf '(:launcher) :corner-radius :default 12))
 
-(defun launcher-round-test (x y width height radius)
-  "For a pixel (X Y) in a WIDTHxHEIGHT surface with corner RADIUS:
-(values inside-p border-p). Corners are quarter circles; the
-border is the 1px ring at the rounded rect's edge."
-  (let ((cx (cond ((< x radius) radius)
-                  ((> x (- width radius 1)) (- width radius 1))
-                  (t x)))
-        (cy (cond ((< y radius) radius)
-                  ((> y (- height radius 1)) (- height radius 1))
-                  (t y)))
-        (edge (or (= x 0) (= x (1- width))
-                  (= y 0) (= y (1- height)))))
-    ;; when the pixel is inside the corner squares, the clamp above
-    ;; moved (cx,cy) to the arc center: outside the arc = outside
-    (let* ((in-corner (or (and (< x radius) (< y radius))
-                          (and (< x radius) (> y (- height radius 1)))
-                          (and (> x (- width radius 1)) (< y radius))
-                          (and (> x (- width radius 1))
-                               (> y (- height radius 1)))))
-           (d (sqrt (+ (expt (- cx x) 2) (expt (- cy y) 2)))))
-      (cond
-        ((and in-corner (> d radius)) (values nil nil))
-        ((or edge (and in-corner (>= d (- radius 1.5)))) (values t t))
-        (t (values t nil))))))
-
 (defun launcher-paint-background (ptr width height r g b)
   "The fuzzel look: a rounded-corner fill with a 1px hairline
-border, alpha-cut at the corners. Premultiplied ARGB."
+border, alpha-cut and antialiased at the corners (see
+paint-rounded-surface). Premultiplied ARGB."
   (multiple-value-bind (brd-r brd-g brd-b) (theme-rgb :launcher-border)
-    (let ((a (launcher-surface-alpha))
-          (radius (launcher-corner-radius)))
-      (loop for y below height
-            do (loop for x below width
-                     do (multiple-value-bind (inside border-p)
-                            (launcher-round-test x y width height radius)
-                          (when inside
-                            (if border-p
-                                (launcher-set-pixel ptr width height x y
-                                                     brd-b brd-g brd-r a)
-                                (launcher-set-pixel ptr width height x y
-                                                     b g r a)))))))))
+    (paint-rounded-surface ptr width height r g b
+                           :alpha (launcher-surface-alpha)
+                           :radius (launcher-corner-radius)
+                           :border-r brd-r :border-g brd-g :border-b brd-b)))
+
+(defun launcher-draw-entry-label (ptr width label x y r g b)
+  "Draw an entry's LABEL at (X, Y) in (R, G, B). The first
+case-insensitive occurrence of the typed query draws in the
+:launcher-match colour with the match's cue flags from
+*state-cues* (bold and underlined); fuzzy hits with no substring
+match draw plain."
+  (let ((match-pos (and (plusp (length *launcher-query*))
+                        (search *launcher-query* label
+                                :test #'char-equal))))
+    (if match-pos
+        (let* ((match-end (+ match-pos (length *launcher-query*)))
+               (before (subseq label 0 match-pos))
+               (match (subseq label match-pos match-end))
+               (flags (state-cue-flags :launcher-match))
+               (mx (+ x (font-text-width before))))
+          (multiple-value-bind (mr mg mb) (theme-rgb :launcher-match)
+            (launcher-draw-text-shm ptr width before x y r g b)
+            (apply #'launcher-draw-text-shm ptr width match mx y mr mg mb
+                   flags)
+            (launcher-draw-text-shm ptr width (subseq label match-end)
+                                    (+ mx (font-text-width
+                                           match :bold (getf flags :bold)))
+                                    y r g b)))
+        (launcher-draw-text-shm ptr width label x y r g b))))
 
 (defun launcher-render-to-shm (width height)
   "Render the launcher UI directly to the shared memory buffer.
@@ -1010,27 +1009,14 @@ text goes through the font module (see font.lisp)."
                         ;; (the fuzzel selection), inset from the
                         ;; padding, 6px radius
                         (when (= i *launcher-selection*)
-                          (let* ((pill-x (- *launcher-padding* 6))
-                                 (pill-w (- width (* 2 pill-x)))
-                                 (pill-r 6))
-                            (loop for dy below *launcher-line-height*
-                                  for py = (+ y dy)
-                                  while (< py height) do
-                              (loop for dx below pill-w
-                                    for px = (+ pill-x dx)
-                                    while (< px width) do
-                                (multiple-value-bind (inside border-p)
-                                    (launcher-round-test dx dy pill-w
-                                                         *launcher-line-height*
-                                                         pill-r)
-                                  (declare (ignore border-p))
-                                  (when (and inside
-                                             (< dy (- *launcher-line-height* 2))
-                                             (> dy 1))
-                                    (launcher-set-pixel
-                                      ptr width height px py
-                                      selb selg selr
-                                      (launcher-surface-alpha))))))))
+                          (let ((pill-x (- *launcher-padding* 6)))
+                            (fill-rounded-rect ptr width height
+                                               pill-x (+ y 2)
+                                               (- width (* 2 pill-x))
+                                               (- *launcher-line-height* 4)
+                                               selr selg selb
+                                               :alpha (launcher-surface-alpha)
+                                               :radius 6)))
                         ;; Draw entry text, centered in the row, past
                         ;; the entry's icon (aligned even when an
                         ;; entry has no icon). The typed query is
@@ -1051,35 +1037,10 @@ text goes through the font module (see font.lisp)."
                                  (text-y (+ y (floor (- *launcher-line-height*
                                                         (font-line-height))
                                                      2)))
-                                 (label (car entry))
-                                 (match-pos (and (plusp (length *launcher-query*))
-                                                 (search *launcher-query* label
-                                                         :test #'char-equal))))
-                            (if match-pos
-                              (let ((mlen (length *launcher-query*)))
-                                (multiple-value-bind (acr acg acb)
-                                    (theme-rgb :launcher-match)
-                                  ;; before / match / after segments
-                                  (launcher-draw-text-shm ptr width
-                                    (subseq label 0 match-pos)
-                                    text-x text-y tr tg tb)
-                                  (let ((mx (+ text-x
-                                               (font-text-width
-                                                 (subseq label 0 match-pos)))))
-                                    (launcher-draw-text-shm ptr width
-                                      (subseq label match-pos
-                                              (+ match-pos mlen))
-                                      mx text-y acr acg acb)
-                                    (launcher-draw-text-shm ptr width
-                                      (subseq label (+ match-pos mlen))
-                                      (+ mx (font-text-width
-                                              (subseq label match-pos
-                                                      (+ match-pos mlen))))
-                                      text-y tr tg tb))))
-                              ;; no match to highlight (fuzzy hits)
-                              (launcher-draw-text-shm ptr width label
-                                                      text-x text-y
-                                                      tr tg tb)))))))))))))))
+                                 (label (car entry)))
+                            (launcher-draw-entry-label ptr width label
+                                                       text-x text-y
+                                                       tr tg tb))))))))))))))
 
 (defun launcher-destroy-shm ()
   "Destroy the shared memory resources."

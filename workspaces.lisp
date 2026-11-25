@@ -1,9 +1,9 @@
 ;;; Workspaces for Rhizome
 ;;;
-;;; StumpWM-style workspaces (groups): each output has N workspaces
-;;; (configurable via *workspace-count*), windows are stamped with the
-;;; workspace they were opened on, and switching workspaces changes
-;;; which windows the tiling engine lays out (windows on other
+;;; StumpWM-style workspaces (groups): each output has its own number
+;;; of workspaces (see workspace-numbers.lisp), windows are stamped
+;;; with the workspace they were opened on, and switching workspaces
+;;; changes which windows the tiling engine lays out (windows on other
 ;;; workspaces are hidden by the render pass, like monocle overflow).
 ;;;
 ;;; The current workspace per output is exported to the bar via the
@@ -12,7 +12,8 @@
 (in-package #:rhizome)
 
 (defparameter *workspace-count* 9
-  "Number of workspaces per output.")
+  "Number of workspaces on an output that neither (:workspaces
+:count) nor a (:workspaces :screens) entry sets.")
 
 (defparameter *workspace-layouts* (make-hash-table :test 'equal)
   "Frame-key → the workspace's tiling layout name (master-stack,
@@ -21,7 +22,8 @@ clobbers every workspace on the output. DEFVAR: reloading must
 not forget layouts.")
 
 (defvar *output-workspace* (make-hash-table)
-  "Maps outputs to their current workspace index (1..*workspace-count*).")
+  "Maps outputs to their current workspace index (1-based, up to the
+output's workspace-count).")
 
 (defvar *window-workspace* (make-hash-table)
   "Maps windows to their workspace index.")
@@ -35,7 +37,7 @@ because they are on another workspace.")
 (defun current-workspace (output)
   "The current workspace index of OUTPUT (1-based)."
   (let ((ws (gethash output *output-workspace*)))
-    (if (and ws (<= 1 ws *workspace-count*))
+    (if (and ws (<= 1 ws (workspace-count output)))
         ws
         1)))
 
@@ -77,13 +79,21 @@ every unconfigured one."
   "Stamp WIN as belonging to WORKSPACE."
   (setf (gethash win *window-workspace*) workspace))
 
+(defvar *map-focus-refused* nil
+  "A window that takes no focus from the workspace switch now running:
+the newly mapped window of a :focus nil rule with :follow. Bound, never
+set.")
+
 (defun workspace-focus-target (output workspace)
   "The window that takes focus when OUTPUT shows WORKSPACE, or NIL when
 the workspace has no unminimized window. The window last focused there
 wins while it is registered, unminimized, and still on OUTPUT and
 WORKSPACE; otherwise the unminimized window there with the highest
-registration number (the newest)."
-  (let ((wins (remove-if #'window-minimized-p
+registration number (the newest). *MAP-FOCUS-REFUSED* is never the
+target."
+  (let ((wins (remove-if (lambda (win)
+                           (or (window-minimized-p win)
+                               (eq win *map-focus-refused*)))
                          (windows-on-workspace output workspace)))
         (last (gethash (cons output workspace) *workspace-last-focus*)))
     (cond ((and last
@@ -97,12 +107,12 @@ registration number (the newest)."
                          a))
                    wins)))))
 
-(defun switch-workspace (workspace &optional (output (first (all-outputs))))
+(defun switch-workspace (workspace &optional (output (current-output)))
   "Switch OUTPUT to WORKSPACE (1-based) and focus its window on every
 seat (see workspace-focus-target). When WORKSPACE has no unminimized
 window, each
 seat focused on a window of OUTPUT has its focus cleared."
-  (unless (and (<= 1 workspace *workspace-count*) output)
+  (unless (and output (valid-workspace-p output workspace))
     (return-from switch-workspace))
   (let ((old-workspace (gethash output *output-workspace*)))
     (setf (gethash output *output-workspace*) workspace)
@@ -122,20 +132,23 @@ seat focused on a window of OUTPUT has its focus cleared."
             (slide (output-width output)))
         (dolist (win (windows-on-workspace output workspace))
           (unless (window-minimized-p win)
-            (animation-start win :dx (- (* dir slide)) :duration 160)))))
+            (animation-start win :dx (- (* dir slide))
+                                    :duration (workspace-slide-duration))))))
     (format t "~&; Rhizome: switched to workspace ~D~%" workspace)
-    (message "workspace ~D" workspace)
+    (message "workspace ~A" (workspace-label output workspace))
     (run-hook :workspace-changed workspace output)
     ;; Focus the workspace's window; with none, no seat may keep a
     ;; window the output no longer shows
-    (let ((target (workspace-focus-target output workspace)))
+    (let ((target (workspace-focus-target output workspace))
+          (*focus-cause* :workspace-switch))
       (dolist (seat (all-seats))
         (cond (target
                (focus-window target seat))
               ((and (seat-focused-window seat)
                     (eq (window-output (seat-focused-window seat)) output))
                (setf (window-focused-p (seat-focused-window seat)) nil)
-               (clear-focus seat)))))
+               (clear-focus seat)
+               (note-keyboard-output output)))))
     ;; The explicit focus stands; don't let a pending auto-focus override it
     (setf *pending-autofocus* nil)
     ;; Warp the pointer to the output center so it lands on the new
@@ -154,7 +167,9 @@ seat focused on a window of OUTPUT has its focus cleared."
 
 (defun move-window-to-workspace (win workspace &optional output)
   "Move WIN to WORKSPACE (1-based), switching to it if OUTPUT is given."
-  (unless (<= 1 workspace *workspace-count*)
+  (unless (valid-workspace-p (or output (window-output win)
+                                 (current-output))
+                             workspace)
     (return-from move-window-to-workspace))
   ;; Leave the old workspace's frame tree; adopted into the target
   ;; workspace's current frame on its next manage pass
@@ -167,7 +182,7 @@ seat focused on a window of OUTPUT has its focus cleared."
                    *workspace-last-focus*)
           win))
   ;; Moving a minimized window restores it
-  (setf (window-minimized-p win) nil)
+  (restore-window win)
   (format t "~&; Rhizome: moved window to workspace ~D~%" workspace)
   (when output
     (switch-workspace workspace output)))
@@ -208,7 +223,7 @@ cleared when none is left (see refocus-after-close)."
               (move-window-to-workspace win workspace)))
           (clear-window-marks)
           (message "~D moved to workspace ~D"
-                   (length marked) workspace)))))
+                   (length marked) (workspace-to-display workspace))))))
 
 ;;; --- Window rules ---
 ;;;
@@ -221,7 +236,8 @@ cleared when none is left (see refocus-after-close)."
 ;;;     '(:window-rules ((:match "vivaldi" :workspace 2 :follow t)
 ;;;                      (:match "emacs" :workspace 3 :layout :monocle)
 ;;;                      (:match "gimp" :float t)
-;;;                      (:match "steam" :output 2))))
+;;;                      (:match "steam" :output 2)
+;;;                      (:match "remote-viewer" :raw t))))
 
 (defun window-rule-matches-p (win rule)
   "Whether WIN matches RULE's :wse expression (if given), else its
@@ -252,6 +268,10 @@ cleared when none is left (see refocus-after-close)."
         #'<
         :key (lambda (o) (+ (* (output-y o) 65536) (output-x o)))))
 
+(defvar *window-rules-applied* (make-hash-table :test 'eq :weakness :key)
+  "Window -> the rule applied to it. A rule applies once per window:
+river resends app-id and title, and clients retitle at will.")
+
 (defun apply-window-rule-layout (win layout-name)
   "Give the workspace WIN is on the layout LAYOUT-NAME, for a window
 rule's :layout. The output is WIN's own, else find-output-for-window's;
@@ -259,8 +279,7 @@ the workspace is WIN's own, else that output's current one. A WIN with
 no output or workspace yet is stamped with them first, so it takes a
 frame in the rebuilt tree. Does nothing when LAYOUT-NAME is not a
 defined layout. Leaves the frames alone when the workspace shows the
-scroll ribbon or already has that layout set: rules fire on every title
-change."
+scroll ribbon or already has that layout set."
   (let* ((output (or (window-output win) (find-output-for-window win)))
          (workspace (and output
                          (or (window-workspace win)
@@ -279,18 +298,41 @@ change."
           (run-hook :layout-changed output layout-name))))))
 
 (defun apply-window-rules (win)
-  "Apply the first matching window rule to WIN: assign its workspace
-or output, optionally give its workspace a layout (see
+  "Apply the first matching window rule to WIN, once per window: assign
+its workspace or output, optionally give its workspace a layout (see
 apply-window-rule-layout) and/or follow the window. Returns the
-matched rule, if any."
+matched rule, if any; NIL once a rule has applied to WIN.
+A :workspace rule from 1 to *WORKSPACE-COUNT* also sets the output
+(the :output rule's, else the arrival output), so the manage pass
+keeps the workspace instead of adopting the window onto the one
+showing; a :workspace outside that range is ignored. On a workspace
+its output is not showing, a tiled window joins that workspace's frame
+tree hidden and focus stays put; :follow switches the output there and
+focuses the window. :raw T puts the window in raw mode (see
+toggle-raw-mode).
+:focus NIL places the window as the rest of the rule says but gives it
+no keyboard focus on map, provided the client names itself before its
+first manage pass: the pending autofocus is dropped with a [focus]
+autofocus-suppressed line naming WIN, and with
+:follow the output switches and focus goes where a workspace switch
+sends it, never to WIN. With :raw T, the raw key grabs start only
+once WIN has focus.
+Explicit focus later (a click, a focus command) still reaches WIN.
+An absent :focus, or :focus T, leaves focus behaviour unchanged."
+  (when (gethash win *window-rules-applied*)
+    (return-from apply-window-rules nil))
   (dolist (rule (config-get '(:window-rules)))
     (when (window-rule-matches-p win rule)
+      (setf (gethash win *window-rules-applied*) rule)
       (let ((workspace (getf rule :workspace))
             (layout (getf rule :layout))
             (follow (getf rule :follow))
             (float (getf rule :float))
             (fullscreen (getf rule :fullscreen))
-            (output-spec (getf rule :output)))
+            (output-spec (getf rule :output))
+            (no-focus (null (getf rule :focus t))))
+        (when (getf rule :raw)
+          (set-window-raw-state win :raw))
         (when float
           ;; GIMP-style: never in the tiling (see floating.lisp)
           (float-window win))
@@ -321,14 +363,43 @@ matched rule, if any."
             (when target
               (setf (window-output win) target))))
         (when workspace
-          (assign-window-workspace win workspace)
-          (setf (window-minimized-p win) nil))
+          ;; :workspace is a display number or a name
+          (setf workspace (window-rule-workspace win workspace)))
+        (when workspace
+          (let ((out (or (window-output win) (find-output-for-window win))))
+            ;; Leave any tree the window already joined
+            (unless (and (eql (window-workspace win) workspace)
+                         (eq (window-output win) out))
+              (frame-remove-window win))
+            (when out
+              (setf (window-output win) out))
+            (assign-window-workspace win workspace)
+            (restore-window win)
+            (when (and out
+                       (not follow)
+                       (not (eql workspace (current-workspace out))))
+              ;; Not showing: join its tree now, hidden by the render
+              ;; pass, and leave the seats' focus where it is
+              (when (eq *pending-autofocus* win)
+                (setf *pending-autofocus* nil))
+              (unless (or (window-floating-p win)
+                          (window-frame win)
+                          (floating-workspace-p out workspace)
+                          (scroll-workspace-p out workspace))
+                (frame-adopt-window win out workspace)))))
+        ;; :layout acts on the window's workspace, :follow on its output
         (when layout
           (apply-window-rule-layout win (find-layout-symbol layout)))
         (when (and follow workspace)
-          (let ((outs (all-outputs)))
-            (when outs
-              (switch-workspace workspace (first outs)))))
+          (let ((out (or (window-output win) (find-output-for-window win)))
+                (*map-focus-refused* (and no-focus win)))
+            (when out
+              (switch-workspace workspace out))))
+        (when (and no-focus (eq *pending-autofocus* win))
+          (setf *pending-autofocus* nil)
+          (focus-log "autofocus-suppressed"
+                     :window (focus-log-window win)
+                     :reason "rule"))
         (request-manage-dirty)
         (format t "~&; Rhizome: window rule ~S applied to ~A~%"
                 rule (or (window-app-id win) (window-title win) win))
@@ -352,11 +423,14 @@ matched rule, if any."
   "Identifier → plist (:workspace N :float T) for remembered
 windows. DEFVAR: reloading this file must not forget placements.")
 
-(defparameter *window-state-path*
-  (merge-pathnames #P".local/share/rhizome/window-state.sexp"
-                   (rhizome-home))
-  "Where the remembered window placements live. LET-bindable for
-tests.")
+(defparameter *window-state-path* nil
+  "Where the remembered window placements live, or NIL for
+window-state.sexp in the state directory. LET-bindable for tests.")
+
+(defun window-state-path ()
+  "Pathname of the remembered window placements file."
+  (or *window-state-path*
+      (merge-pathnames #P"window-state.sexp" (state-directory))))
 
 (defun window-state-changed-p ()
   "Whether (:window-state :enabled) is on."
@@ -369,8 +443,8 @@ tests.")
         (let ((entries
                 (loop for id being the hash-keys of *window-state*
                       collect (cons id (gethash id *window-state*)))))
-          (ensure-directories-exist *window-state-path*)
-          (with-open-file (s *window-state-path*
+          (ensure-directories-exist (window-state-path))
+          (with-open-file (s (window-state-path)
                              :direction :output :if-exists :supersede)
             (write entries :stream s)))
       (error (e)
@@ -380,13 +454,19 @@ tests.")
   "Load remembered placements. Missing file = nothing remembered."
   (when (window-state-changed-p)
     (handler-case
-        (when (probe-file *window-state-path*)
+        (when (probe-file (window-state-path))
           (clrhash *window-state*)
-          (with-open-file (s *window-state-path*)
+          (with-open-file (s (window-state-path))
             (dolist (entry (read s))
               (setf (gethash (car entry) *window-state*) (cdr entry)))))
       (error (e)
         (format t "~&; Rhizome: window state load failed: ~A~%" e)))))
+
+(defun window-output-connector-name (win)
+  "The connector name of WIN's output, or NIL. The connector name, not
+the output object or its wl_output name, names the same head after a
+WM or river restart."
+  (output-connector-name (window-output win)))
 
 (defun remember-window-state (win)
   "Record WIN's placement under its identifier (v4 windows only).
@@ -395,8 +475,68 @@ final workspace and the floating state."
   (when (and (window-identifier win) (window-state-changed-p))
     (setf (gethash (window-identifier win) *window-state*)
           (list :workspace (window-workspace win)
+                :output (window-output-connector-name win)
                 :float (window-floating-p win)))
     (save-window-state)))
+
+(defun restore-window-output (win output-name)
+  "Put WIN on the registered output whose connector name is OUTPUT-NAME.
+With no such output, WIN keeps its registered output, else takes the
+current output; a numeric OUTPUT-NAME from an older file counts as no
+such output. WIN leaves the frame it holds when its output changes.
+Return the output WIN ends on, or NIL when no output exists."
+  (let* ((own (and (live-output-p (window-output win)) (window-output win)))
+         (target (or (find-output-by-connector output-name)
+                     own
+                     (current-output))))
+    (when (and target (not (eq target (window-output win))))
+      (frame-remove-window win)
+      (setf (window-output win) target))
+    target))
+
+(defvar *pending-window-outputs* (make-hash-table)
+  "Window → (connector-name . passes): a remembered output whose
+connector name did not resolve when the window registered, while
+connector names were not yet known. RESOLVE-PENDING-WINDOW-OUTPUTS
+retries it each manage pass.")
+
+(defun restore-window-output-or-defer (win output-name)
+  "RESTORE-WINDOW-OUTPUT, and when OUTPUT-NAME names no output only
+because connector names are not yet known, record it in
+*PENDING-WINDOW-OUTPUTS* so a later manage pass moves WIN there. WIN
+takes the fallback output meanwhile."
+  (restore-window-output win output-name)
+  (if (and (stringp output-name)
+           (null (find-output-by-connector output-name))
+           (output-names-pending-p))
+      (setf (gethash win *pending-window-outputs*) (cons output-name 0))
+      (remhash win *pending-window-outputs*)))
+
+(defun resolve-pending-window-outputs ()
+  "Manage pass: move each window in *PENDING-WINDOW-OUTPUTS* onto its
+remembered output once the connector name resolves. Drop an entry
+whose window is gone; drop and log one whose output is still absent
+once every output is named, or after *OUTPUT-NAME-PASS-LIMIT* passes."
+  (maphash
+   (lambda (win pending)
+     (destructuring-bind (name . passes) pending
+       (cond ((not (gethash (window-proxy win) *windows*))
+              (remhash win *pending-window-outputs*))
+             ((find-output-by-connector name)
+              (remhash win *pending-window-outputs*)
+              (restore-window-output win name)
+              (request-manage-dirty)
+              (format t "~&; Rhizome: restored output ~A for ~A~%"
+                      name (window-identifier win)))
+             ((or (not (output-names-pending-p))
+                  (>= passes *output-name-pass-limit*))
+              (remhash win *pending-window-outputs*)
+              (format t "~&; Rhizome: no output ~A for ~A after ~D passes~%"
+                      name (window-identifier win) passes))
+             (t
+              (setf (gethash win *pending-window-outputs*)
+                    (cons name (1+ passes)))))))
+   *pending-window-outputs*))
 
 (defun restore-window-state (win)
   "Restore WIN's remembered placement, if any. Runs before config
@@ -411,12 +551,14 @@ takeover/relogin clustering bug."
                    (not (window-floating-p win)))
           (float-window win :animate nil))
         (when (getf state :workspace)
-          (assign-window-workspace win (getf state :workspace))
-          (setf (window-minimized-p win) nil)
+          (assign-window-workspace
+            win (fit-saved-workspace (getf state :workspace)
+                                     (or (window-output win)
+                                         (current-output))))
+          (restore-window win)
           ;; Stamp the output so the manage pass adopts the window
-          ;; onto ITS remembered workspace, not the current one
-          (unless (window-output win)
-            (setf (window-output win) (first (all-outputs)))))
+          ;; onto ITS remembered output and workspace
+          (restore-window-output-or-defer win (getf state :output)))
         (request-manage-dirty)
         (format t "~&; Rhizome: restored placement for ~A (workspace ~A)~%"
                 (window-identifier win) (getf state :workspace))))))

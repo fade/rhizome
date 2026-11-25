@@ -34,9 +34,45 @@ docstring."
             `(remhash ,name *command-docs*))
        ,name)))
 
+(defvar *command-aliases* (make-hash-table)
+  "Maps alias keywords to the command keywords they run.")
+
+(defun command-alias-target (name)
+  "Return the command keyword the alias NAME (a keyword) runs, or NIL."
+  (values (gethash name *command-aliases*)))
+
 (defun find-command (name)
-  "Return the handler registered under NAME (a keyword), or NIL."
-  (values (gethash name *command-table*)))
+  "Return the handler registered under NAME (a keyword), else the
+handler of the command the alias NAME runs, else NIL. A command name
+takes precedence over an alias of the same name."
+  (values (or (gethash name *command-table*)
+              (let ((target (command-alias-target name)))
+                (and target (gethash target *command-table*))))))
+
+(defun define-command-alias (alias command)
+  "Make ALIAS (a keyword) run COMMAND (a keyword) at execute-command,
+the IPC dispatcher, and the command palette. Return ALIAS. Redefining
+ALIAS replaces its command. Signal an error when ALIAS names a
+registered command: a registered command name always runs that
+command."
+  (check-type alias keyword)
+  (check-type command keyword)
+  (when (gethash alias *command-table*)
+    (error "alias ~(~A~) names a registered command" alias))
+  (setf (gethash alias *command-aliases*) command)
+  alias)
+
+(defun command-alias-names ()
+  "Return the alias names (keywords), sorted by name."
+  (sort (loop for k being the hash-keys of *command-aliases* collect k)
+        #'string<))
+
+(defun canonical-command-name (name)
+  "Return the command keyword NAME runs: NAME when it is a registered
+command or no alias, else the command the alias NAME runs."
+  (if (gethash name *command-table*)
+      name
+      (or (command-alias-target name) name)))
 
 (defun command-names ()
   "Return the registered command names (keywords), sorted by name."
@@ -51,7 +87,7 @@ ARGS and return its value. An unknown COMMAND is logged and returns NIL."
         (funcall handler output args)
         (format t "~&; Rhizome: unknown command ~A~%" command))))
 
-(defvar *rest-of-line-commands* '(:wse :putsel)
+(defvar *rest-of-line-commands* '(:wse :putsel :colon :eval :exec)
   "Commands that take the rest of an IPC command line as one string
 argument, spaces included, instead of one argument per word.")
 
@@ -94,17 +130,20 @@ Lisp callers of execute-command may pass strings."
 (define-command :split-horizontal (output args)
   "Split the current frame horizontally."
   (declare (ignore args))
-  (split-horizontal output))
+  (split-horizontal output)
+  nil)
 
 (define-command :split-vertical (output args)
   "Split the current frame vertically."
   (declare (ignore args))
-  (split-vertical output))
+  (split-vertical output)
+  nil)
 
 (define-command :remove-split (output args)
   "Remove the current frame split."
   (declare (ignore args))
-  (remove-split output))
+  (remove-split output)
+  nil)
 
 (define-command :resize-split (output args)
   "Move the current split's dividing line by ARG pixels (default +30)."
@@ -116,9 +155,16 @@ Lisp callers of execute-command may pass strings."
 (define-command :grow-frame (output args)
   "Grow the current frame into the frame beside it. Usage: grow-frame
 left|right|up|down. The neighbour must share the frame's whole edge;
-its windows queue behind the shown window."
+its windows queue behind the shown window. A frame already covering
+more than 3/4 of the screen width (left, right) or height (up, down)
+grows straight to the screen edge, as grow-frame-to-edge does, and
+takes the single step only when that is refused. With no frame that
+way, a frame spanning the whole screen width (left, right) or height
+(up, down) splits in half: the shown window moves to the half on that
+side and the other half shows the next hidden window. A frame that
+only touches that screen edge is left unchanged."
   (let ((direction (command-direction-argument (first args)))
-        (output (or output (first (all-outputs)))))
+        (output (or output (current-output))))
     (if direction
         (grow-current-frame output (current-workspace output) direction)
         (progn (message "grow-frame: direction must be left, right, up or down")
@@ -127,9 +173,11 @@ its windows queue behind the shown window."
 (define-command :grow-frame-to-edge (output args)
   "Grow the current frame to the screen edge, absorbing every frame in
 the way. Usage: grow-frame-to-edge left|right|up|down. Their windows
-queue behind the shown window."
+queue behind the shown window. A frame already spanning the whole
+screen width (left, right) or height (up, down) splits in half as
+grow-frame does."
   (let ((direction (command-direction-argument (first args)))
-        (output (or output (first (all-outputs)))))
+        (output (or output (current-output))))
     (if direction
         (grow-current-frame-to-edge output (current-workspace output)
                                     direction)
@@ -162,15 +210,37 @@ queue behind the shown window."
   (declare (ignore output args))
   (toggle-float-focused))
 
+(define-command :goto-last-dialog (output args)
+  "Show and focus the last dialog that opened on a hidden workspace."
+  (declare (ignore output args))
+  (goto-last-dialog)
+  nil)
+
 (define-command :focus-next (output args)
   "Cycle to the next window in the current frame."
   (declare (ignore args))
-  (focus-next output))
+  (focus-next output)
+  nil)
 
 (define-command :focus-previous (output args)
   "Cycle to the previous window in the current frame."
   (declare (ignore args))
-  (focus-previous output))
+  (focus-previous output)
+  nil)
+
+(define-command :fnext (output args)
+  "Focus the next frame in tree order, wrapping, empty frames included
+unless (:frames (:cycle-skips-empty t)) is set."
+  (declare (ignore args))
+  (focus-next-frame output)
+  nil)
+
+(define-command :fprev (output args)
+  "Focus the previous frame in tree order, wrapping, empty frames
+included unless (:frames (:cycle-skips-empty t)) is set."
+  (declare (ignore args))
+  (focus-previous-frame output)
+  nil)
 
 (define-command :list-layouts (output args)
   "List available layouts."
@@ -206,7 +276,8 @@ queue behind the shown window."
   "Focus the window with number N. Usage: select-window <n>"
   (when args
     (select-window-by-number (or (command-integer-argument (first args))
-                                 -1))))
+                                 -1))
+    nil))
 
 (define-command :pull (output args)
   "Pull the window with number N into the current frame.
@@ -215,19 +286,22 @@ Usage: pull <n>"
     (pull-window-by-number (or (command-integer-argument (first args))
                                -1)
                            output
-                           (current-workspace output))))
+                           (current-workspace output))
+    nil))
 
 (define-command :pull-next (output args)
   "Pull the next hidden window into the current frame
 (StumpWM: pull-hidden-next)."
   (declare (ignore args))
-  (pull-hidden-next output (current-workspace output) 1))
+  (pull-hidden-next output (current-workspace output) 1)
+  nil)
 
 (define-command :pull-prev (output args)
   "Pull the previous hidden window into the current frame
 (StumpWM: pull-hidden-previous)."
   (declare (ignore args))
-  (pull-hidden-next output (current-workspace output) -1))
+  (pull-hidden-next output (current-workspace output) -1)
+  nil)
 
 (define-command :renumber (output args)
   "Renumber the workspace's windows from 1 (StumpWM: renumber)."
@@ -247,7 +321,48 @@ Usage: pull <n>"
   (let ((win (find-if #'window-focused-p (all-windows))))
     (if win
         (toggle-fullscreen win)
-        (message "no focused window"))))
+        (message "no focused window"))
+    nil))
+
+(define-command :raw-mode (output args)
+  "Toggle raw mode on the focused window: while it has focus, every key
+and pointer button reaches it, except Right Control, which suspends and
+resumes raw mode."
+  (declare (ignore output args))
+  (toggle-raw-mode)
+  nil)
+
+(define-command :delete (output args)
+  "Ask the focused window to close (StumpWM: delete)."
+  (declare (ignore output args))
+  (let ((win (find-if #'window-focused-p (all-windows))))
+    (cond (win (close-window win)
+               (request-manage-dirty)
+               "closing")
+          (t (message "no focused window")
+             nil))))
+
+(define-command :kill (output args)
+  "Signal the focused window's process: SIGTERM, or SIGKILL with the
+argument 9 or kill (StumpWM: kill). The process id is river's
+unreliable one; every window of the process ends."
+  (declare (ignore output))
+  (let ((win (find-if #'window-focused-p (all-windows)))
+        (signal (let ((arg (first args)))
+                  (cond ((null arg) :term)
+                        ((eql (command-integer-argument arg) 9) :kill)
+                        ((eql (command-integer-argument arg) 15) :term)
+                        ;; find-symbol: IPC text never interns a keyword
+                        (t (or (find-symbol (string-upcase (princ-to-string arg))
+                                            :keyword)
+                               arg))))))
+    ;; The reply is printed by the IPC dispatcher: a string or NIL only
+    (cond ((null win) (message "no focused window")
+           nil)
+          ((kill-client win :signal signal)
+           (format nil "sent ~(~A~) to process ~D"
+                   signal (window-unreliable-pid win)))
+          (t nil))))
 
 (define-command :command-mode (output args)
   "Keep the prefix armed for successive commands until Escape
@@ -277,11 +392,13 @@ Usage: pull <n>"
   (when args
     (let ((ws (or (command-integer-argument (first args))
                   -1)))
-      (move-marked-to-workspace ws))))
+      ;; WS is a display number.
+      (move-marked-to-workspace (workspace-from-display ws)))))
 
 (define-command :dump-frame (output args)
   "Save the current workspace's frame layout to a file.
-Usage: dump-frame <name> (files live in ~/.local/share/rhizome/frame-dumps/)"
+Usage: dump-frame <name> (files live in frame-dumps/ in the data directory,
+by default ~/.local/share/rhizome/frame-dumps/)"
   (when args
     (dump-frame output (current-workspace output)
                 (frame-dump-pathname (first args)))))
@@ -441,21 +558,170 @@ or, without the outer parentheses, wse :app-id \"firefox\""
 ;;; --- IPC-facing commands (see ipc.lisp) ---
 
 (define-command :switch-workspace (output args)
-  "Switch to workspace N. Usage: switch-workspace <n>"
+  "Switch to workspace N, a display number or a workspace name, on
+the screen with connector CONNECTOR if given.
+Usage: switch-workspace <n|name> [connector]"
   (when args
-    (switch-workspace (first args) output)
-    (format nil "workspace ~A" (first args))))
+    (let ((target (command-target-output output (second args))))
+      (if (null target)
+          (format nil "no output ~A" (second args))
+          (let ((workspace (workspace-from-designator (first args) target)))
+            (if (valid-workspace-p target workspace)
+                (progn
+                  (switch-workspace workspace target)
+                  (format nil "workspace ~A"
+                          (workspace-label target workspace)))
+                (workspace-range-text target (first args))))))))
 
 (define-command :current-workspace (output args)
-  "Report the current workspace number."
+  "Report the current workspace's display number, on the screen with
+connector CONNECTOR if given. Usage: current-workspace [connector]"
+  (let ((target (command-target-output (or output (current-output))
+                                       (first args))))
+    (if (and (null target) args)
+        (format nil "no output ~A" (first args))
+        (format nil "~A" (workspace-to-display (current-workspace target))))))
+
+(define-command :add-workspace (output args)
+  "Add a workspace to the screen with connector CONNECTOR, or the
+current screen, until the next restart or reload-config.
+Usage: add-workspace [connector]"
+  (let ((target (command-target-output (or output (current-output))
+                                       (first args))))
+    (if target
+        (format nil "~D workspaces" (add-workspace target))
+        (format nil "no output ~A" (first args)))))
+
+(define-command :remove-workspace (output args)
+  "Remove the last workspace of the screen with connector CONNECTOR,
+or the current screen, until the next restart or reload-config. Its
+windows move to the workspace before it; a screen keeps at least one.
+Usage: remove-workspace [connector]"
+  (let ((target (command-target-output (or output (current-output))
+                                       (first args))))
+    (if target
+        (format nil "~D workspaces"
+                (or (remove-workspace target) (workspace-count target)))
+        (format nil "no output ~A" (first args)))))
+
+(define-command :gnext (output args)
+  "Show the next workspace of the current output, wrapping (StumpWM's
+gnext)."
   (declare (ignore args))
-  (format nil "~A" (current-workspace (or output (first (all-outputs))))))
+  (cycle-workspace (or output (current-output)) 1))
+
+(define-command :gprev (output args)
+  "Show the previous workspace of the current output, wrapping
+(StumpWM's gprev)."
+  (declare (ignore args))
+  (cycle-workspace (or output (current-output)) -1))
+
+(define-command :gnext-with-window (output args)
+  "Show the next workspace of the current output, wrapping, and take
+the focused window along, still focused (StumpWM's gnext-with-window).
+With no focused window, act as gnext."
+  (declare (ignore args))
+  (cycle-workspace (or output (current-output)) 1 :with-window t))
+
+(define-command :gprev-with-window (output args)
+  "Show the previous workspace of the current output, wrapping, and
+take the focused window along, still focused (StumpWM's
+gprev-with-window). With no focused window, act as gprev."
+  (declare (ignore args))
+  (cycle-workspace (or output (current-output)) -1 :with-window t))
+
+;;; --- Multiple outputs (heads.lisp) ---
+
+(define-command :focus-next-output (output args)
+  "Focus the next output, wrapping (StumpWM's snext). An empty
+output becomes current, so the next new window opens there."
+  (declare (ignore output args))
+  (focus-next-output)
+  "ok")
+
+(define-command :focus-previous-output (output args)
+  "Focus the previous output, wrapping (StumpWM's sprev)."
+  (declare (ignore output args))
+  (focus-previous-output)
+  "ok")
+
+(define-command :focus-output-left (output args)
+  "Focus the output to the left of the current one."
+  (declare (ignore output args))
+  (focus-output-left)
+  "ok")
+
+(define-command :focus-output-right (output args)
+  "Focus the output to the right of the current one."
+  (declare (ignore output args))
+  (focus-output-right)
+  "ok")
+
+(define-command :move-window-next-output (output args)
+  "Move the focused window to the next output, wrapping; focus
+follows it."
+  (declare (ignore output args))
+  (move-window-next-output)
+  "ok")
+
+(define-command :move-window-previous-output (output args)
+  "Move the focused window to the previous output, wrapping; focus
+follows it."
+  (declare (ignore output args))
+  (move-window-previous-output)
+  "ok")
+
+(define-command :move-window-output-left (output args)
+  "Move the focused window to the output on its left."
+  (declare (ignore output args))
+  (move-window-output-left)
+  "ok")
+
+(define-command :move-window-output-right (output args)
+  "Move the focused window to the output on its right."
+  (declare (ignore output args))
+  (move-window-output-right)
+  "ok")
 
 (define-command :toggle-bar (output args)
   "Toggle the status bar."
   (declare (ignore output args))
   (toggle-bar)
   "ok")
+
+(define-command :set-theme (output args)
+  "Switch to the theme NAME; the WM and the bar redraw in its colours.
+Usage: set-theme <name>"
+  (declare (ignore output))
+  (let ((themes (available-theme-names)))
+    (cond ((null args)
+           (format nil "usage: set-theme NAME (themes: ~{~A~^ ~})" themes))
+          ((set-theme (first args))
+           (format nil "theme ~A" (first args)))
+          (t
+           (format nil "no theme ~A (themes: ~{~A~^ ~})"
+                   (first args) themes)))))
+
+(define-command :select-theme (output args)
+  "Pick a theme from a list of every theme and switch to it."
+  (declare (ignore output args))
+  (prompt-open "Theme:"
+               :candidates (available-theme-names)
+               :on-complete (lambda (name)
+                              (when (set-theme name)
+                                (message "theme ~A" name))))
+  nil)
+
+(define-command :list-themes (output args)
+  "List the themes that can be selected; the current one carries a *."
+  (declare (ignore output args))
+  (let ((current (config-getf '(:theme) :name)))
+    (format nil "~{~A~^ ~}"
+            (mapcar (lambda (name)
+                      (if (equal name current)
+                          (concatenate 'string name "*")
+                          name))
+                    (available-theme-names)))))
 
 (define-command :detach (output args)
   "Detach rhizome from the session: stop managing and exit without
@@ -532,3 +798,32 @@ With :region t, select the area with slurp first."
     (format t "~&; Rhizome: screenshot ~A-> ~A~%"
             (if region "region " "") path-str)))
 
+(defparameter *stumpwm-command-aliases*
+  '((:gselect . :switch-workspace)
+    (:hsplit . :split-horizontal)
+    (:vsplit . :split-vertical)
+    (:remove . :remove-split)
+    (:fullscreen . :toggle-fullscreen)
+    (:pull-hidden-next . :pull-next)
+    (:pull-hidden-previous . :pull-prev)
+    (:pull-window-by-number . :pull)
+    (:select-window-by-number . :select-window)
+    (:next-in-frame . :focus-next)
+    (:prev-in-frame . :focus-previous)
+    (:snext . :focus-next-output)
+    (:sprev . :focus-previous-output)
+    (:mode-line . :toggle-bar)
+    (:balance-frames . :balance)
+    (:delete-window . :delete)
+    (:kill-window . :kill)
+    (:backgrounds . :wallpaper))
+  "StumpWM command names and the closest matching rhizome command for
+each. The manual notes where the two behave differently. Names StumpWM
+shares with rhizome are commands, not aliases.
+balance runs only once the rhizome-display module is loaded, and
+wallpaper only once the rhizome-wallpaper module is loaded.
+backgrounds is a command from a StumpWM configuration, not from
+StumpWM itself.")
+
+(loop for (alias . command) in *stumpwm-command-aliases*
+      do (define-command-alias alias command))

@@ -55,12 +55,26 @@ current split's dividing line until Enter commits or Escape aborts.")
 into a grid; pick with digits, arrows+Enter, a click, or Escape.
 Layout restoration lives in expose.lisp (stub-redefined here).")
 
+(defparameter *fselect-active* nil
+  "Frame selection (StumpWM's fselect, C-t f): every frame holding a
+window carries a label until the next key picks one or cancels.
+Labels and picking live in fselect.lisp (stub-redefined here).")
+
 ;;; --- Keymaps ---
 
 (defvar *default-prefix-map*
   (make-keymap :name :default-prefix
                :doc "Rhizome's prefix chain bindings.")
   "The default layer of the root prefix keymap: key -> binding. Only setup-default-prefix-bindings writes it.")
+
+(defvar *default-prefix-submaps*
+  (list :move (make-keymap :name :default-move)
+        :exchange (make-keymap :name :default-exchange)
+        :help (make-keymap :name :default-help))
+  "The default sub-keymaps under the prefix key (C-t M, C-t e, C-t h),
+by role. setup-default-prefix-bindings refills these objects in place,
+so lookups through a user keymap whose parent is one of them return
+the rebuilt defaults.")
 
 (defvar *prefix-map*
   (make-keymap :name :prefix
@@ -118,6 +132,12 @@ the surface maps and receives keyboard focus."
   "True when the globals the capture surface needs are bound."
   (and *compositor* *shm* *layer-shell* t))
 
+(defun prefix-capture-open-p ()
+  "True while a key sequence holds an open capture surface. River gives
+that surface the keyboard once it maps; exit-prefix-mode and the
+surface's :closed handler give it back to the focused window."
+  (and *prefix-mode-active* *prefix-state* t))
+
 (defun open-prefix-capture-surface ()
   "Create the invisible keyboard-exclusive layer surface that routes
 keys to the WM's wl_keyboard, and set *prefix-mode-active*."
@@ -133,7 +153,8 @@ keys to the WM's wl_keyboard, and set *prefix-mode-active*."
       (setf (gethash :surface state) surface)
       (let ((layer-surface
               (rwm:zwlr-layer-shell-v1.get-layer-surface
-                *layer-shell* surface nil :top "rhizome-prefix")))
+                *layer-shell* surface (layer-surface-output)
+                :top "rhizome-prefix")))
         (setf (gethash :layer-surface state) layer-surface)
         (push (lambda (event-name &rest args)
                 (case event-name
@@ -201,6 +222,9 @@ created."
           *prefix-keys* nil
           *prefix-seat* seat
           *prefix-expiry* (+ (get-universal-time) 5))
+    ;; Commands in the key sequence act on this output, wherever the
+    ;; pointer moves while the key sequence is open
+    (note-keyboard-output (current-output))
     (open-prefix-capture-surface)
     (when *prefix-mode-active*
       ;; which-key: show the available follow-up keys
@@ -209,8 +233,14 @@ created."
 
 (defun exit-prefix-mode ()
   "End the prefix chain and destroy the capture surface. Clears all
-prefix modes (command mode, iresize, expose)."
+prefix modes (command mode, iresize, expose, fselect)."
   (expose-restore-if-active)
+  (when *fselect-active*
+    ;; The next render sequence removes the frame labels, and the
+    ;; next snapshot the bar's hint
+    (setf *fselect-active* nil
+          *bar-echo* nil)
+    (request-manage-dirty))
   (setf *prefix-mode-active* nil
         *prefix-current-map* nil
         *prefix-root-map* nil
@@ -278,6 +308,8 @@ them. Returns the binding (or NIL) and the key it was found under."
   "Dispatch one key, KEYSYM with MODIFIERS (logical or river keywords),
 within a key sequence. Returns T."
   (let ((key (make-key keysym modifiers)))
+    (when (debug-events-p)
+      (format t "~&; Rhizome [debug]: prefix key ~A~%" (key-description key)))
     (cond
       ;; Escape aborts whatever prefix mode is running
       ((= keysym 65307)
@@ -289,6 +321,9 @@ within a key sequence. Returns T."
       ;; expose: digits/arrows pick a window, Enter picks the focused
       (*expose-active*
        (expose-handle-key keysym))
+      ;; fselect: a label picks its frame, anything else cancels
+      (*fselect-active*
+       (fselect-handle-key key))
       ;; describe-key pending: describe, don't run
       (*prefix-describe-key-pending*
        (setf *prefix-describe-key-pending* nil)
@@ -404,18 +439,20 @@ modes (most recently enabled first), if any."
 (defmacro with-frame-context (&body body)
   "Run BODY with OUT and WS bound to the output and workspace frame
 commands act on. Skips when no output exists."
-  `(let* ((out* (first (all-outputs))))
+  `(let* ((out* (current-output)))
      (when out*
        (let ((out out*) (ws (current-workspace out*)))
          ,@body))))
 
 (defun switch-workspace-relative (delta)
-  "Switch to the workspace DELTA steps away (clamped to the range)."
-  (let ((out (first (all-outputs))))
+  "Switch to the workspace DELTA steps away, wrapping within the
+output's workspaces."
+  (let ((out (current-output)))
     (when out
-      (let ((target (+ (current-workspace out) delta)))
-        (when (<= 1 target *workspace-count*)
-          (switch-workspace target out))))))
+      (let ((count (workspace-count out)))
+        (switch-workspace (1+ (mod (+ (current-workspace out) delta -1)
+                                   count))
+                          out)))))
 
 (defun focus-frame-direction* (direction)
   "Prefix-chain wrapper: move frame focus in DIRECTION."
@@ -646,6 +683,19 @@ expose, C-t Return). Placeholder: redefined by expose.lisp."
   "Placeholder: redefined by expose.lisp."
   nil)
 
+;;; --- fselect stubs (redefined by fselect.lisp, which loads later) ---
+
+(defun enter-fselect ()
+  "Label the frames and focus the one whose label is typed next
+(StumpWM's fselect, C-t f). Placeholder: redefined by fselect.lisp."
+  (message "fselect unavailable"))
+
+(defun fselect-handle-key (key)
+  "Placeholder: redefined by fselect.lisp."
+  (declare (ignore key))
+  (exit-prefix-mode)
+  t)
+
 (defun bind-default-prefix-keys ()
   "Bind the default C-t keymap, mapped onto rhizome's features. Called
 by setup-default-prefix-bindings, which directs the writes to
@@ -662,8 +712,12 @@ by setup-default-prefix-bindings, which directs the writes to
   (define-prefix-key 33 (lambda () (run-shell-command-prompt)) "shell command") ; !
   ;; C-t b — toggle the bar
   (define-prefix-key 98 (lambda () (toggle-bar)) "toggle bar")   ; b
-  ;; C-t f — float/tile the focused window (GIMP-style floats)
-  (define-prefix-key 102 (lambda () (toggle-float-focused)) "float/tile window") ; f
+  ;; C-t f - label the frames and pick one (StumpWM's fselect)
+  (define-prefix-key 102 (lambda () (enter-fselect)) "select frame by label") ; f
+  ;; C-t F - float/tile the focused window (GIMP-style floats)
+  (define-prefix-key 70 (lambda () (toggle-float-focused)) "float/tile window") ; F
+  ;; C-t d - go to the last dialog that opened on a hidden workspace
+  (define-prefix-key 100 (lambda () (goto-last-dialog)) "go to last dialog") ; d
   ;; C-t n / C-t p — pull the next/previous hidden window into the
   ;; current frame (StumpWM's pull-hidden-next/previous)
   (define-prefix-key 110 (lambda () (with-frame-context
@@ -677,10 +731,11 @@ by setup-default-prefix-bindings, which directs the writes to
                          "next workspace")                        ; N
   (define-prefix-key 80 (lambda () (switch-workspace-relative -1))
                          "previous workspace")                    ; P
-  ;; C-t 1..9 — switch workspace directly (groups-map parity)
-  (dolist (n '(1 2 3 4 5 6 7 8 9))
+  ;; C-t 0..9: switch to the workspace with that display number
+  ;; (groups-map parity)
+  (dolist (n '(0 1 2 3 4 5 6 7 8 9))
     (define-prefix-key (+ 48 n)
-                       (lambda () (switch-workspace n (first (all-outputs))))
+                       (lambda () (switch-to-workspace-number n (current-output)))
                        (format nil "workspace ~D" n)))
   ;; C-t ' — select window by number (StumpWM's select)
   (define-prefix-key 39 (lambda () (select-window-by-number-prompt))
@@ -714,7 +769,7 @@ by setup-default-prefix-bindings, which directs the writes to
   (define-prefix-key 65364 (lambda () (focus-frame-direction* :down)) "focus frame down")
   ;; C-t M <arrow> — move the focused window to the frame in that
   ;; direction (StumpWM: move-window; StumpWM's C-t m is lastmsg)
-  (let ((move-map (make-keymap)))
+  (let ((move-map (clear-keymap (getf *default-prefix-submaps* :move))))
     (define-keymap-key move-map 65361 (lambda () (move-window-direction* :left)))
     (define-keymap-key move-map 65362 (lambda () (move-window-direction* :up)))
     (define-keymap-key move-map 65363 (lambda () (move-window-direction* :right)))
@@ -723,7 +778,7 @@ by setup-default-prefix-bindings, which directs the writes to
   ;; C-t e <arrow> — swap the current frame's window with the frame
   ;; in that direction (StumpWM: exchange-direction, C-t x there;
   ;; rhizome keeps C-t x for the command palette)
-  (let ((exchange-map (make-keymap)))
+  (let ((exchange-map (clear-keymap (getf *default-prefix-submaps* :exchange))))
     (define-keymap-key exchange-map 65361
                        (lambda () (with-frame-context
                                     (exchange-window-direction out ws :left))))
@@ -751,7 +806,7 @@ by setup-default-prefix-bindings, which directs the writes to
                                                  (all-windows))))
                          "toggle fullscreen")                      ; F11
   ;; C-t h — help map (StumpWM: *help-map*)
-  (let ((help-map (make-keymap)))
+  (let ((help-map (clear-keymap (getf *default-prefix-submaps* :help))))
     ;; b — describe-bindings
     (define-keymap-key help-map 98 (lambda () (describe-prefix-bindings)))
     ;; c — describe-command
@@ -780,7 +835,7 @@ by setup-default-prefix-bindings, which directs the writes to
                      "cycle group type (tile/scroll/floating)")  ; l
   ;; C-t v — toggle the niri-style scroll ribbon
   (define-prefix-key 118
-                     (lambda () (scroll-toggle (first (all-outputs))))
+                     (lambda () (scroll-toggle (current-output)))
                      "toggle scroll layout (niri ribbon)")     ; v
   ;; C-t , / C-t . — focus column left / right (viewport follows)
   (define-prefix-key 44 (lambda () (scroll-focus-left))

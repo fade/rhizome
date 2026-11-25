@@ -19,10 +19,10 @@
 (defparameter *bar-running* nil
   "Whether the bar thread should keep running.")
 (defparameter *bar-state* nil
-  "Connection/surface state plist for the running bar:
-:display :compositor :shm :layer-shell :output :surface
-:layer-surface :shm-fd :shm-ptr :shm-size :wl-pool :wl-buffer
-:width :height :mapped")
+  "Connection state hash for the running bar: :display :compositor
+:shm :layer-shell :seat :pointer, :outputs (every bound wl_output) and
+:output-names (output -> wl_output global name). Each output's bar
+lives in its own ostate (see *bar-output-states*).")
 
 (defvar *bar-cache* (make-hash-table)
   "Maps module names to (cons timestamp string) for rate-limited modules.")
@@ -48,29 +48,188 @@ read from the snapshot file. Refreshed at most once per tick."
                       (error () nil))
                     *wm-snapshot*))))
 
-;;; --- Pointer state (module click/scroll support) ---
+;;; --- One bar per output ---
+;;;
+;;; The bar process binds every wl_output (the root state's :outputs)
+;;; and gives each output whose bar is open an OSTATE: a hash table
+;;; holding that output's layer surface, shm buffer and click regions.
+;;; *bar-output-states* finds an ostate by output, *bar-surface-states*
+;;; by wl_surface. The root state keeps each output's wl_output global
+;;; name under :output-names; the WM snapshot's :outputs entries carry
+;;; the same name under :wl-output.
+;;;
+;;; By default every bar draws the same content. Opt-in (:bar ...)
+;;; keys: :per-output-content (each bar shows its own output),
+;;; :active-screen (the current output's bar takes the active
+;;; background), :tray-output :primary and :global-modules :primary
+;;; (other bars drop the tray, or every global module), and :outputs
+;;; (which outputs carry a bar).
 
 (defparameter *bar-output-states* (make-hash-table)
-  "Per-output bar state: output proxy → the state hash holding that
-output's :surface :layer-surface :width :height :mapped :shm-fd
-:shm-ptr :shm-size :wl-pool :wl-buffer :hitboxes. One bar process,
-one surface (and one shm buffer) per output.")
+  "Per-output bar state: output proxy -> the ostate hash holding that
+output's :output :global-name :surface :layer-surface :shm :width
+:height :mapped :shm-fd :shm-ptr :shm-size :wl-pool :wl-buffer
+:hitboxes :last-content. One bar process, one surface (and one shm
+buffer) per output whose bar is open.")
 
 (defparameter *bar-surface-states* (make-hash-table)
-  "wl_surface proxy → that output's bar state (pointer routing).")
+  "wl_surface proxy -> that output's bar ostate (pointer routing).")
 
 (defparameter *bar-pointer-ostate* nil
-  "The per-output bar state whose surface holds the pointer, or NIL.")
+  "The ostate whose surface holds the pointer, or NIL.")
 
-(defun bar-pointer-hitboxes ()
-  "The hitboxes of the bar the pointer is over — its own ostate's,
-or any bar's when the surface is unknown (the render loop collects
-hitboxes into each ostate; the old global stopped being populated
-by the per-output rework, which killed clicks and hover)."
-  (or (and *bar-pointer-ostate* (gethash :hitboxes *bar-pointer-ostate*))
-      (loop for o being the hash-values of *bar-output-states*
-              thereis (gethash :hitboxes o))
-      *bar-hitboxes*))
+(defparameter *bar-closed-at* (make-hash-table)
+  "Output proxy -> the universal time the compositor last closed that
+output's bar surface.")
+
+(defparameter *bar-output-entry* nil
+  "The snapshot :outputs entry of the output whose bar is rendering,
+or NIL.")
+
+(defparameter *bar-output-view* nil
+  "The snapshot keys that shadow the global ones for the rendering bar
+(see bar-view): the output's whole entry under
+(:bar :per-output-content), else only the current output's workspace
+numbering (:labels :index-base :connector).")
+
+(defparameter *bar-output-primary* t
+  "True while rendering the primary bar, the one that keeps every
+module under (:bar :tray-output :primary) or (:bar :global-modules
+:primary).")
+
+(defparameter *bar-per-output-modules* '(:workspaces :layout :windows)
+  "Modules that describe one output. Under (:bar :global-modules
+:primary) these are the only modules on bars other than the primary.")
+
+(defparameter *bar-reopen-delay* 5
+  "Seconds an output's bar stays closed after the compositor closes
+its surface.")
+
+(defun bar-view ()
+  "The snapshot as the rendering bar reads it: *bar-output-view*
+shadows the global keys (see bar-ostate-view)."
+  (append *bar-output-view* (bar-snapshot)))
+
+(defun bar-output-entry (snapshot name)
+  "SNAPSHOT's :outputs entry for wl_output global NAME, or NIL."
+  (find name (getf snapshot :outputs)
+        :key (lambda (entry) (getf entry :wl-output))
+        :test #'eql))
+
+(defun bar-ostates ()
+  "The open ostates in wl_output global-name order."
+  (sort (loop for ostate being the hash-values of *bar-output-states*
+              collect ostate)
+        #'< :key (lambda (ostate) (or (gethash :global-name ostate) 0))))
+
+(defun bar-output-global-name (state output)
+  "The wl_output global name STATE bound OUTPUT under, or NIL."
+  (let ((names (gethash :output-names state)))
+    (and names (values (gethash output names)))))
+
+(defun bar-output-named (state name)
+  "The output STATE bound as wl_output global NAME, or NIL."
+  (find name (gethash :outputs state)
+        :key (lambda (output) (bar-output-global-name state output))
+        :test #'eql))
+
+(defun bar-forget-output (state name)
+  "Forget the output STATE bound as wl_output global NAME: close its
+bar and drop it from STATE's :outputs. No effect for an unknown NAME."
+  (let ((output (bar-output-named state name)))
+    (when output
+      (let ((ostate (gethash output *bar-output-states*)))
+        (when ostate
+          (bar-close-surface ostate)))
+      (remhash output (gethash :output-names state))
+      (remhash output *bar-closed-at*)
+      (setf (gethash :outputs state)
+            (remove output (gethash :outputs state))))))
+
+(defun bar-ostate-primary-p (ostate)
+  "True when OSTATE is the primary bar: the snapshot marks its output
+:primary, or, with a snapshot that lists no outputs, OSTATE is the
+first open ostate."
+  (let ((snapshot (bar-snapshot)))
+    (if (eq (getf snapshot :outputs :absent) :absent)
+        (eq ostate (first (bar-ostates)))
+        (getf (bar-output-entry snapshot (gethash :global-name ostate))
+              :primary))))
+
+(defun bar-output-wanted-p (state output snapshot)
+  "True when OUTPUT, bound in STATE, should show a bar under SNAPSHOT:
+the bar is not hidden, the snapshot marks OUTPUT :bar (every output
+when the snapshot lists no outputs), and the compositor has not closed
+OUTPUT's bar within *bar-reopen-delay* seconds."
+  (let ((closed-at (gethash output *bar-closed-at*))
+        (outputs (getf snapshot :outputs :absent)))
+    (and (not (getf snapshot :bar-hidden))
+         (or (eq outputs :absent)
+             (getf (bar-output-entry snapshot
+                                     (bar-output-global-name state output))
+                   :bar))
+         (or (null closed-at)
+             (>= (- (get-universal-time) closed-at) *bar-reopen-delay*))
+         t)))
+
+(defun bar-per-output-content-p ()
+  "True under (:bar :per-output-content t): each bar shows its own
+output's workspaces, layout and window count, and a workspace click
+switches that output. NIL (the default): every bar shows the same
+content, that of the current output."
+  (config-getf '(:bar) :per-output-content :default nil))
+
+(defun bar-ostate-view (entry &optional (snapshot (bar-snapshot)))
+  "The keys that shadow SNAPSHOT's for the bar of ENTRY's output: ENTRY
+itself under (:bar :per-output-content), else the current output's
+:labels, :index-base, and :connector, so every bar numbers the
+workspaces the way the current output does."
+  (if (bar-per-output-content-p)
+      entry
+      (let ((current (find-if (lambda (e) (getf e :current))
+                              (getf snapshot :outputs))))
+        (when current
+          (list :labels (getf current :labels)
+                :index-base (getf current :index-base 1)
+                :connector (getf current :connector))))))
+
+(defmacro with-bar-ostate ((ostate) &body body)
+  "Run BODY as OSTATE's bar: *bar-output-entry* holds OSTATE's snapshot
+entry, bar-view reads the keys bar-ostate-view picks, and
+bar-ostate-segment-modules applies OSTATE's primary status."
+  (let ((o (gensym "OSTATE")))
+    `(let* ((,o ,ostate)
+            (*bar-output-entry* (bar-output-entry (bar-snapshot)
+                                                  (gethash :global-name ,o)))
+            (*bar-output-view* (bar-ostate-view *bar-output-entry*))
+            (*bar-output-primary* (bar-ostate-primary-p ,o)))
+       ,@body)))
+
+(defun bar-active-screen-p (&optional (entry *bar-output-entry*)
+                                      (snapshot (bar-snapshot)))
+  "True when ENTRY, a snapshot :outputs entry, is the current output
+and SNAPSHOT lists more than one output."
+  (and (getf entry :current)
+       (> (length (getf snapshot :outputs)) 1)))
+
+(defun bar-ostate-active-p ()
+  "True when the rendering bar takes the active background: under
+(:bar :active-screen t), its output is the current one of several.
+NIL (the default): every bar takes the inactive background, which
+follows :bar-background."
+  (and (config-getf '(:bar) :active-screen :default nil)
+       (bar-active-screen-p)
+       t))
+
+(defun bar-background-color (active-p)
+  "The bar background as \"#rrggbb\": the :bar-background-active theme
+element when ACTIVE-P, otherwise :bar-background-inactive, which
+follows :bar-background unless set."
+  (theme-color (if active-p
+                   :bar-background-active
+                   :bar-background-inactive)))
+
+;;; --- Pointer state (module click/scroll support) ---
 
 (defparameter *bar-pointer-x* nil
   "Pointer x position on the bar surface, NIL when outside.")
@@ -81,13 +240,23 @@ by the per-output rework, which killed clicks and hover)."
 bar re-render even when text modules are unchanged.")
 
 (defparameter *bar-hover-rendered* '%none
-  "The module under the pointer as of the last render ('%none when
-the pointer is off the bar). Pointer motion alone must re-render —
-the hover veil otherwise bakes into the buffer at click time and
-stays greyed over the module until unrelated content changes.")
+  "The bar-hover-key value as of the last render: the pointer's bar
+and the module under the pointer ('%none when it is off the bar). Pointer motion alone must re-render: the
+hover veil otherwise bakes into the buffer at click time and stays
+over the module until unrelated content changes.")
+
 (defparameter *bar-hitboxes* nil
   "Module click regions: list of (module-name start-x end-x),
 recorded during rendering.")
+
+(defun bar-pointer-hitboxes ()
+  "The hitboxes of the bar the pointer is over: its own ostate's, or,
+when the pointer's surface is unknown, any bar's, else *bar-hitboxes*."
+  (if *bar-pointer-ostate*
+      (gethash :hitboxes *bar-pointer-ostate*)
+      (or (loop for o being the hash-values of *bar-output-states*
+                  thereis (gethash :hitboxes o))
+          *bar-hitboxes*)))
 
 ;;; --- Module helpers ---
 
@@ -180,12 +349,15 @@ x-threading for every module after it — the bar vanishes (the
   (+ x *bar-module-gap*))
 
 (defun bar-module-layout ()
-  (let ((layout (getf (bar-snapshot) :layout)))
+  "The layout name of the bar's output."
+  (let ((layout (getf (bar-view) :layout)))
     (when layout (string-downcase (symbol-name layout)))))
 
 (defun bar-module-windows ()
-  (let ((count (getf (bar-snapshot) :windows)))
-    (when (plusp count)
+  "The window count of the bar's output's current workspace, e.g.
+\"2 wins\"; empty at zero."
+  (let ((count (getf (bar-view) :windows)))
+    (when (and count (plusp count))
       (format nil "~D win~:P" count))))
 
 (defun bar-module-focused ()
@@ -200,27 +372,61 @@ use it."
       (list (list* "REC " (theme-color :bar-recording)))
       ""))
 
+(defun bar-module-raw ()
+  "A bold RAW marker in the :border-raw colour while the focused window
+is in raw mode (the snapshot's :raw flag), else \"\". While shown it
+leads the left segment unless the bar configuration places :raw
+itself."
+  (if (getf (bar-snapshot) :raw)
+      (list (list* "RAW" (theme-color :border-raw) '(:bold t)))
+      ""))
+
+(defun bar-module-echo ()
+  "The WM's echo text (the snapshot's :echo, e.g. fselect's hint) in
+the accent colour, or \"\" when there is none. It takes the centre
+segment while shown unless the bar configuration places :echo itself."
+  (let ((text (getf (bar-snapshot) :echo)))
+    (if (and (stringp text) (plusp (length text)))
+        (list (list* text (theme-color :bar-accent)
+                     nil))
+        "")))
+
 (defun bar-module-workspaces ()
-  "Workspace numbers with breathing room, coloured by the
-:bar-workspace-current (on a pill), :bar-workspace-occupied, and
-:bar-workspace-empty elements. Occupancy comes from the WM
-snapshot's :occupied list (workspace numbers with visible
-windows)."
-  (let* ((snapshot (bar-snapshot))
+  "One cell per workspace of the bar's output, labelled by name or
+display number, coloured by the :bar-workspace-current,
+:bar-workspace-occupied, and :bar-workspace-empty elements. Occupancy
+comes from the output's :occupied list (workspace numbers with visible
+windows). Each state also takes its non-hue cue from *state-cues*: the
+current workspace sits on a pill, and an occupied one (current or not)
+is bold with a dot below it. Each part carries :cell (DISPLAY-NUMBER
+CONNECTOR) for clicks."
+  (let* ((snapshot (bar-view))
          (current (getf snapshot :workspace 1))
          (count (getf snapshot :workspace-count 9))
+         (base (getf snapshot :index-base 1))
+         (connector (getf snapshot :connector))
+         (labels (or (getf snapshot :labels)
+                     (loop for i from 1 to count
+                           collect (princ-to-string (+ i base -1)))))
          (occupied (getf snapshot :occupied))
          (accent (theme-color :bar-workspace-current))
          (fg (theme-color :bar-workspace-occupied))
          (muted (theme-color :bar-workspace-empty))
          (gap (config-getf '(:bar :workspaces) :gap :default 8)))
-    (loop for i from 1 to count
-          collect (list* (format nil "~A" i)
-                        (cond ((= i current) accent)
-                              ((member i occupied) fg)
-                              (t muted))
-                        (append (when (= i current) '(:pill t))
-                                (list :gap gap))))))
+    (loop for label in labels
+          for i from 1
+          collect (list* label
+                         (cond ((= i current) accent)
+                               ((member i occupied) fg)
+                               (t muted))
+                         (append (when (= i current)
+                                   (state-cue-flags :workspace-current))
+                                 (if (member i occupied)
+                                     (state-cue-flags :workspace-occupied)
+                                     (state-cue-flags :workspace-empty))
+                                 (list :gap gap
+                                       :cell (list (+ i base -1)
+                                                   connector)))))))
 
 (defun bar-module-battery ()
   "Battery percentage from /sys/class/power_supply, e.g. \"75%\"."
@@ -298,6 +504,136 @@ windows)."
                              (list (list "ETH" nil :icon :ethernet)))
                             (t name))))))))))
 
+;;; --- System modules: hostname, memory, CPU ---
+;;;
+;;; Read from procfs in the bar process. Memory and CPU refresh through
+;;; bar-cached, so a sample is taken at most once per :interval seconds
+;;; on the bar's tick; no thread or timer of their own.
+
+(defvar *bar-hostname* nil
+  "The memoized host name shown by the :hostname module, or NIL before
+the first lookup.")
+
+(defparameter *bar-meminfo-path* "/proc/meminfo"
+  "File read by the :memory module.")
+
+(defparameter *bar-proc-stat-path* "/proc/stat"
+  "File read by the :cpu module.")
+
+(defvar *bar-cpu-previous* nil
+  "The previous /proc/stat sample, (total . idle) jiffies, or NIL.")
+
+(defun bar-split-fields (line)
+  "Split LINE on spaces and tabs, dropping empty fields."
+  (loop with start = 0
+        for end = (position-if (lambda (c) (member c '(#\Space #\Tab)))
+                               line :start start)
+        for field = (subseq line start end)
+        when (plusp (length field)) collect field
+        while end
+        do (setf start (1+ end))))
+
+(defun bar-read-meminfo (&optional (path *bar-meminfo-path*))
+  "Read MemTotal and MemAvailable, in KiB, from the meminfo file at PATH.
+Return them as two values, or NIL when the file is missing, unreadable,
+or lacks either field. Never signals."
+  (handler-case
+      (with-open-file (s path :direction :input :if-does-not-exist nil)
+        (when s
+          (let (total available)
+            (loop for line = (read-line s nil nil)
+                  while (and line (not (and total available)))
+                  do (let ((fields (bar-split-fields line)))
+                       (when (second fields)
+                         (let ((value (parse-integer (second fields)
+                                                     :junk-allowed t)))
+                           (cond ((string= (first fields) "MemTotal:")
+                                  (setf total value))
+                                 ((string= (first fields) "MemAvailable:")
+                                  (setf available value)))))))
+            (when (and total available (plusp total))
+              (values total available)))))
+    (error () nil)))
+
+(defun bar-memory-percent (total available)
+  "Percentage of TOTAL KiB in use, given AVAILABLE KiB, rounded."
+  (round (* 100 (- total available)) total))
+
+(defun bar-module-memory ()
+  "Memory in use as a percentage of MemTotal, from /proc/meminfo:
+\"MEM 21%\", or \"MEM --\" when the file cannot be read. Refreshes every
+:interval seconds (default 5)."
+  (bar-cached :memory
+              (config-getf '(:modules :memory) :interval :default 5)
+              (lambda ()
+                (multiple-value-bind (total available) (bar-read-meminfo)
+                  (if total
+                      (format nil "MEM ~D%" (bar-memory-percent total available))
+                      "MEM --")))))
+
+(defun bar-read-proc-stat (&optional (path *bar-proc-stat-path*))
+  "Read the aggregate cpu line of the stat file at PATH. Return
+(total . idle) in jiffies: total sums user, nice, system, idle, iowait,
+irq, softirq, and steal; idle is idle plus iowait. Guest time is already
+counted in user and nice. Return NIL when the file is missing,
+unreadable, or has no aggregate cpu line. Never signals."
+  (handler-case
+      (with-open-file (s path :direction :input :if-does-not-exist nil)
+        (when s
+          (loop for line = (read-line s nil nil)
+                while line
+                do (let ((fields (bar-split-fields line)))
+                     (when (equal (first fields) "cpu")
+                       (let ((counts (mapcar (lambda (f)
+                                               (parse-integer f :junk-allowed t))
+                                             (subseq (rest fields)
+                                                     0 (min 8 (length (rest fields)))))))
+                         (return
+                           (when (and (>= (length counts) 5)
+                                      (every #'integerp counts))
+                             (cons (reduce #'+ counts)
+                                   (+ (fourth counts) (fifth counts)))))))))))
+    (error () nil)))
+
+(defun bar-cpu-percent (previous current)
+  "Busy percentage between two (total . idle) samples, rounded. NIL
+when PREVIOUS is NIL, no time elapsed, or a counter went backwards."
+  (when (and previous current)
+    (let ((total (- (car current) (car previous)))
+          (idle (- (cdr current) (cdr previous))))
+      (when (and (plusp total) (<= 0 idle total))
+        (round (* 100 (- total idle)) total)))))
+
+(defun bar-module-cpu ()
+  "CPU usage across all cores since the previous sample, from the
+aggregate line of /proc/stat: \"CPU 6%\". Shows \"CPU --\" on the first
+sample and when the file cannot be read. Samples every :interval
+seconds (default 2), so the figure covers that interval."
+  (bar-cached :cpu
+              (config-getf '(:modules :cpu) :interval :default 2)
+              (lambda ()
+                (let* ((current (bar-read-proc-stat))
+                       (percent (bar-cpu-percent *bar-cpu-previous* current)))
+                  (setf *bar-cpu-previous* current)
+                  (if percent
+                      (format nil "CPU ~D%" percent)
+                      "CPU --")))))
+
+(defun bar-module-hostname ()
+  "The host name, from /proc/sys/kernel/hostname or MACHINE-INSTANCE.
+A name once found is memoized in *bar-hostname*. Empty when neither
+yields a name; a failed lookup is tried again on each update."
+  (or *bar-hostname*
+      (let ((name (find-if (lambda (s) (and (stringp s) (plusp (length s))))
+                           (list (handler-case
+                                     (bar-read-file "/proc/sys/kernel/hostname")
+                                   (error () nil))
+                                 (handler-case (machine-instance)
+                                   (error () nil))))))
+        (if name
+            (setf *bar-hostname* name)
+            ""))))
+
 (defun bar-module-clock ()
   "Clock formatted per the config's :format (a small strftime subset:
 %H %M %S %d %m %y %Y %a %A %b %B). Typography hierarchy: the date
@@ -357,11 +693,16 @@ strftime subset: %H %M %S %d %m %y %Y %a %A %b %B."
     (:windows . bar-module-windows)
     (:focused . bar-module-focused)
     (:recording . bar-module-recording)
+    (:raw . bar-module-raw)
+    (:echo . bar-module-echo)
     (:clock . bar-module-clock)
     (:battery . bar-module-battery)
     (:volume . bar-module-volume)
     (:network . bar-module-network)
-    (:display . bar-module-display))
+    (:display . bar-module-display)
+    (:hostname . bar-module-hostname)
+    (:memory . bar-module-memory)
+    (:cpu . bar-module-cpu))
   "Maps configured module names to their rendering functions.")
 
 (defparameter *bar-module-gap* 16
@@ -372,7 +713,9 @@ strftime subset: %H %M %S %d %m %y %Y %a %A %b %B."
 (text color . plist): color NIL means the segment's base color,
 and the plist tail carries render flags — :gap N adds N pixels of
 breathing room after the part, :pill T blends the part's colour
-into a rounded fill behind the text (the active-workspace marker).
+into a rounded fill behind the text (the active-workspace marker),
+:bold T draws the text bold, and :dot T puts a small dot below it
+(the occupied-workspace marker).
 Unknown or failing modules render empty. EMPTY STRINGS are
 dropped: bar-cached substitutes \"\" when a thunk errors, and
 empty text renders nothing."
@@ -401,12 +744,47 @@ telltale."
   "Pixel width of one part: icon + text advance + gap."
   (+ (if (getf (bar-part-flags part) :icon)
          (bar-icon-width) 0)
-     (bar-text-width (first part))
+     (bar-text-width (first part) :bold (getf (bar-part-flags part) :bold))
      (or (getf (bar-part-flags part) :gap 0) 0)))
 
 (defun bar-segment-modules (position)
-  "The configured module list for :left, :center or :right."
-  (config-getf '(:bar :modules) position :default nil))
+  "The configured module list for :left, :center or :right. While the
+snapshot carries an :echo and no segment names :echo, the centre
+segment is (:echo) alone, so the text has the middle of the bar on a
+narrow output. While the snapshot carries :raw and no segment names
+:raw, the left segment starts with :raw."
+  (let ((modules (config-getf '(:bar :modules) position :default nil)))
+    (flet ((placed-p (module)
+             (some (lambda (segment)
+                     (member module (config-getf '(:bar :modules) segment
+                                                 :default nil)))
+                   '(:left :center :right))))
+      (cond ((and (eq position :center)
+                  (getf (bar-snapshot) :echo)
+                  (not (placed-p :echo)))
+             '(:echo))
+            ((and (eq position :left)
+                  (getf (bar-snapshot) :raw)
+                  (not (placed-p :raw)))
+             (cons :raw modules))
+            (t modules)))))
+
+(defun bar-ostate-segment-modules (position)
+  "The modules the rendering bar draws in POSITION. The primary bar
+draws them all, and so does every bar by default. Under
+(:bar :tray-output :primary) another bar drops the tray; under
+(:bar :global-modules :primary) it keeps only *bar-per-output-modules*."
+  (let ((modules (bar-segment-modules position)))
+    (if *bar-output-primary*
+        modules
+        (let ((global (config-getf '(:bar) :global-modules :default :all))
+              (tray (config-getf '(:bar) :tray-output :default :all)))
+          (remove-if-not (lambda (module)
+                           (and (or (eq tray :all)
+                                    (not (tray-module-p module)))
+                                (or (eq global :all)
+                                    (member module *bar-per-output-modules*))))
+                         modules)))))
 
 (defun bar-segment-width (modules)
   "Total pixel width of a module list, including inter-module gaps
@@ -474,12 +852,11 @@ what is actually drawn."
   (* (+ *bar-icon-size* 4) (length (bar-icons-entries module))))
 
 (defun icon-svg-cache-path (svg)
-  "Where SVG's rasterized PNG lives (~/.cache/rhizome/icons/)."
-  (let* ((name (pathname-name svg))
-         (dir (merge-pathnames #P".cache/rhizome/icons/"
-                               (user-homedir-pathname))))
+  "Where SVG's rasterized PNG lives: icons/ under the cache directory."
+  (let ((dir (merge-pathnames #P"icons/" (cache-directory))))
     (ensure-directories-exist dir)
-    (merge-pathnames (make-pathname :name name :type "png") dir)))
+    (merge-pathnames (make-pathname :name (pathname-name svg) :type "png")
+                     dir)))
 
 (defun rasterize-icon-svg (svg)
   "Rasterize SVG to a 64x64 PNG via rsvg-convert (cached by name).
@@ -497,15 +874,14 @@ Returns the PNG path, or NIL when the tool is missing or fails."
 
 (defun icon-theme-search (spec)
   "Search every installed icon theme's category directories for
-SPEC.png or SPEC.svg (the SNI items that only ship themed icons —
-variety-indicator, for one — live in panel/status categories the
-hicolor apps search never sees). Returns a PNG path or NIL."
+SPEC.png or SPEC.svg: the user's icons/ under the XDG data directory,
+then /usr/share/icons/*/. SNI items that ship only themed icons
+(variety-indicator, for one) live in panel and status categories the
+hicolor apps search never reaches. Returns a PNG path or NIL."
   (labels ((find-ext (type)
-             (loop for root in (append
-                                  (list (merge-pathnames
-                                          #P".local/share/icons/"
-                                          (user-homedir-pathname)))
-                                  (uiop:directory* #P"/usr/share/icons/*/"))
+             (loop for root in (cons (merge-pathnames #P"icons/"
+                                                      (base-home :data))
+                                     (uiop:directory* #P"/usr/share/icons/*/"))
                    for hits = (directory
                                 (merge-pathnames
                                   (make-pathname
@@ -518,7 +894,7 @@ hicolor apps search never sees). Returns a PNG path or NIL."
           (and svg (rasterize-icon-svg svg))))))
 
 (defun find-icon-file (spec)
-  "Resolve an :icon spec — an absolute path, or an icon name searched
+  "Resolve an :icon spec: an absolute path, or an icon name searched
 in the standard hicolor apps directories (PNG), then every theme's
 category directories (PNG or rasterized SVG)."
   (cond ((and (find #\/ spec) (probe-file spec)) spec)
@@ -639,18 +1015,19 @@ PREMULTIPLIED — every writer premultiplies by this."
     (loop for i below (* width height) do
       (setf (cffi:mem-aref ptr :unsigned-int i) pixel))))
 
-(defun bar-draw-text (ptr width height text x y r g b)
-  "Draw TEXT at (X, Y) — the top of the text box — in RGB color.
+(defun bar-draw-text (ptr width height text x y r g b &key bold)
+  "Draw TEXT at (X, Y), the top of the text box, in RGB colour,
+overstruck one pixel wider when BOLD.
 Delegates to the font module: TrueType via freetype when available,
 the 8x16 bitmap font otherwise (identical legacy metrics). The
 buffer is premultiplied ARGB, so the color is scaled by the
 surface alpha down in the font module."
   (font-ensure-initialized)
   (font-draw-text ptr width height text x y r g b
-                  :alpha (bar-surface-alpha)))
+                  :alpha (bar-surface-alpha) :bold bold))
 
-(defun bar-text-width (text)
-  (font-text-width text))
+(defun bar-text-width (text &key bold)
+  (font-text-width text :bold bold))
 
 ;;; --- Status icons (wifi, battery, volume) ---
 
@@ -756,10 +1133,32 @@ bolt when CHARGING."
       (:display (bar-draw-display-icon ptr width height x iy r g b))
       (:ethernet (bar-draw-ethernet-icon ptr width height x iy r g b)))))
 
+(defparameter *bar-dot-size* 3
+  "Diameter in px of the occupied-workspace dot.")
+
+(defun bar-occupied-dot-origin (x y tw)
+  "Top-left (VALUES DX DY) of the occupied dot under text of width TW
+drawn at (X Y): centred under the text, its top row two rows below
+the baseline, clear of the foot of every digit. When the line box
+ends less than *bar-dot-size* rows below that, the line box wins
+and the dot moves up to sit inside it."
+  (values (- (+ x (floor tw 2)) (floor *bar-dot-size* 2))
+          (min (+ y (font-ascent) 2)
+               (- (+ y (font-line-height)) *bar-dot-size*))))
+
+(defun bar-draw-occupied-dot (ptr width height x y tw r g b)
+  "Draw the occupied-workspace dot under text of width TW at (X Y): an
+antialiased disc *bar-dot-size* px across in R G B, at the surface
+alpha (see bar-occupied-dot-origin)."
+  (multiple-value-bind (dx dy) (bar-occupied-dot-origin x y tw)
+    (blend-rounded-rect ptr width height dx dy *bar-dot-size* *bar-dot-size*
+                        r g b :alpha (bar-surface-alpha)
+                        :radius (/ *bar-dot-size* 2))))
+
 (defun bar-draw-module (ptr width height x y parts base-r base-g base-b module)
   "Draw one module's PARTS starting at X, using the base color for
-parts without an explicit color. Parts may carry :gap and :pill
-flags (see bar-module-parts). Records a click hitbox
+parts without an explicit color. Parts may carry :gap, :pill,
+:bold, and :dot flags (see bar-module-parts). Records a click hitbox
 for MODULE. Returns the x after the module plus gap."
   (let ((start x))
     (dolist (part parts)
@@ -774,40 +1173,26 @@ for MODULE. Returns the x after the module plus gap."
           (bar-draw-status-icon ptr width height x y
                                 (getf flags :icon) flags r g b)
           (incf x (bar-icon-width)))
-        (bar-draw-text ptr width height text x y r g b)
-        (let ((tw (bar-text-width text)))
+        (bar-draw-text ptr width height text x y r g b
+                       :bold (getf flags :bold))
+        (let ((tw (bar-text-width text :bold (getf flags :bold))))
+          (when (getf flags :dot)
+            (bar-draw-occupied-dot ptr width height x y tw r g b))
+          ;; A workspace cell's click region: its drawn text plus
+          ;; half the gap on either side
+          (when (getf flags :cell)
+            (let* ((gap (or (getf flags :gap) 0))
+                   (half (floor gap 2)))
+              (push (list (list :workspace-cell (getf flags :cell))
+                          (- x half)
+                          (+ x tw (- gap half)))
+                    *bar-hitboxes*)))
           ;; The active-workspace marker: a rounded accent PILL
           ;; blended behind the text (radius 4, inset).
           (when (getf flags :pill)
-            (let* ((px0 (- x 5))
-                   (py0 (+ y 2))
-                   (pw (+ tw 10))
-                   (ph (- (font-line-height) 4))
-                   (radius 4))
-              (loop for dy below ph
-                    for py = (+ py0 dy)
-                    while (< py height) do
-                (loop for dx below pw
-                      for pxx = (+ px0 dx)
-                      while (< pxx width) do
-                  ;; rounded-rect containment test (radius on the
-                  ;; vertical ends; full height in the middle)
-                  (let* ((cx (cond ((< dx radius) radius)
-                                   ((> dx (- pw radius 1)) (- pw radius 1))
-                                   (t dx)))
-                         (cy (cond ((< dy radius) radius)
-                                   ((> dy (- ph radius 1)) (- ph radius 1))
-                                   (t dy)))
-                         (in-corner (or (and (< dx radius) (< dy radius))
-                                       (and (< dx radius) (> dy (- ph radius 1)))
-                                       (and (> dx (- pw radius 1)) (< dy radius))
-                                       (and (> dx (- pw radius 1))
-                                            (> dy (- ph radius 1)))))
-                         (d (sqrt (+ (expt (- cx dx) 2) (expt (- cy dy) 2)))))
-                    (when (and (or (not in-corner) (<= d radius))
-                               (>= px0 0))
-                      (blend-pixel ptr width height pxx py
-                                   r g b :alpha 70)))))))
+            (blend-rounded-rect ptr width height (- x 5) (+ y 2)
+                                (+ tw 10) (- (font-line-height) 4)
+                                r g b :alpha 70 :radius 4))
           (incf x (+ tw (or (getf flags :gap 0) 0))))))
     (let ((end x))
       (when (and module (> end start))
@@ -826,67 +1211,275 @@ after it."
                          (bar-module-parts module)
                          fr fg fb module))))
 
+;;; --- Static layers ---
+;;;
+;;; The bar's background, outline, and active-screen glow change only
+;;; when one of these changes:
+;;;   - the bar's size
+;;;   - the theme
+;;;   - the settings
+;;;   - the active screen
+;;; They are painted once into a cached buffer per ostate; a redraw
+;;; copies that buffer and draws the modules over it, so the distance
+;;; field behind the rounded shapes is not recomputed on a module
+;;; change.
+
+(defun bar-glow-radius ()
+  "The active-screen glow width in px: (:bar :active-glow-radius),
+clamped to 4-12 (8 when unset or not a number), or 0 when (:bar
+:active-glow) is off."
+  (if (config-getf '(:bar) :active-glow :default nil)
+      (let ((radius (config-getf '(:bar) :active-glow-radius :default 8)))
+        (if (realp radius)
+            (max 4 (min 12 (round radius)))
+            8))
+      0))
+
+(defun bar-glow-pad ()
+  "Px the bar surface is padded by on every side: one more than the
+glow radius, so the glow has faded to nothing before the surface
+edge, or 0 with the glow off."
+  (let ((radius (bar-glow-radius)))
+    (if (plusp radius) (1+ radius) 0)))
+
+(defun bar-surface-geometry (height margin pad)
+  "The layer-surface requests for a bar body HEIGHT px tall, MARGIN px
+from the output's edges, on a surface padded by PAD, as (VALUES
+SIDE-MARGIN SURFACE-HEIGHT EXCLUSIVE-ZONE). The margins shrink and
+the exclusive zone, counted from the top margin, grows by PAD, so the
+body and the reserved area stay where they are without padding."
+  (values (- margin pad)
+          (+ height (* 2 pad))
+          (+ (* 2 margin) height pad)))
+
+(defparameter *bar-glow-strength* 0.4
+  "Alpha of the active-screen glow at the bar's edge, 0.0 to 1.0.")
+
+(defvar *bar-static-cache-enabled* t
+  "When NIL, every bar render repaints the static layers instead of
+copying the cached ones. For measurement and tests.")
+
+(defun bar-static-spec (width height pad active-p)
+  "Everything the static layers of a WIDTH x HEIGHT bar surface depend
+on, as a plist, with the body inset by PAD on every side. ACTIVE-P
+selects the active-screen outline, its width from *state-cues*
+(:bar-active against :bar-inactive), and the glow, drawn only when
+PAD is non-zero. A bar with no corner radius takes no outline while
+inactive."
+  (let ((radius (config-getf '(:bar) :corner-radius :default 10)))
+    (list :width width :height height :pad pad :radius radius
+          :alpha (bar-surface-alpha)
+          :background (multiple-value-list
+                       (parse-hex-color (bar-background-color active-p)))
+          :outline (multiple-value-list
+                    (theme-rgb (if active-p :bar-outline-active :bar-border)))
+          :outline-width (if (or active-p (plusp radius))
+                             (state-cue (if active-p :bar-active :bar-inactive)
+                                        :width)
+                             0)
+          :glow (and active-p (plusp pad)
+                     (multiple-value-list (theme-rgb :bar-outline-active)))
+          :glow-radius (max 0 (1- pad)))))
+
+(defun bar-glow-alpha (d radius peak)
+  "Glow alpha (0.0 to 255.0) D px outside the bar body for a glow of
+RADIUS px peaking at PEAK: PEAK at the edge, falling off as a
+Gaussian with sigma RADIUS/3, and cut to 0.0 at RADIUS and beyond."
+  (declare (type single-float d radius peak))
+  (if (>= d radius)
+      0.0
+      (let ((sigma (/ radius 3.0))
+            (x (max d 0.0)))
+        (* peak (exp (- (/ (* x x) (* 2.0 sigma sigma))))))))
+
+(defun bar-paint-static (ptr spec)
+  "Paint the static layers SPEC describes (see bar-static-spec) into
+the buffer at PTR, writing every pixel: the body, inset by :pad, in
+:background under an :outline-width px :outline, both at :alpha, and
+outside the body the :glow colour falling off over :glow-radius px.
+One distance field gives the body, outline, and glow coverage, so all
+three meet without a seam. Premultiplied."
+  (destructuring-bind (&key width height pad radius alpha background outline
+                         outline-width glow glow-radius &allow-other-keys)
+      spec
+    (destructuring-bind (br bg bb) background
+      (destructuring-bind (orr og ob) outline
+        (let ((bw (float (- width (* 2 pad)) 1.0))
+              (bh (float (- height (* 2 pad)) 1.0))
+              (rad (float radius 1.0))
+              (ow (float outline-width 1.0))
+              (fpad (float pad 1.0))
+              (grad (float glow-radius 1.0))
+              (peak (* 255.0 *bar-glow-strength*))
+              (body (rounded-surface-pixel 255 0 br bg bb orr og ob alpha))
+              (edge (rounded-surface-pixel 255 255 br bg bb orr og ob alpha)))
+          (dotimes (y height)
+            (let ((cy (- (+ (float y 1.0) 0.5) fpad)))
+              (dotimes (x width)
+                (let* ((d (rounded-rect-distance
+                           (- (+ (float x 1.0) 0.5) fpad) cy bw bh rad))
+                       (f (edge-coverage d))
+                       (fi (round (* 255 f)))
+                       (si (if (plusp ow)
+                               (round (* 255 (- f (edge-coverage (+ d ow)))))
+                               0))
+                       (pixel (cond ((zerop fi) 0)
+                                    ((and (= fi 255) (zerop si)) body)
+                                    ((and (= fi 255) (= si 255)) edge)
+                                    (t (rounded-surface-pixel
+                                        fi si br bg bb orr og ob alpha)))))
+                  (when (and glow (< fi 255))
+                    (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
+                                   (round (* (bar-glow-alpha d grad peak)
+                                             (- 1.0 f))))))
+                      (when (plusp ga)
+                        ;; Packed add: the glow alpha is capped at 255
+                        ;; less the body alpha, and no premultiplied
+                        ;; channel exceeds its alpha, so no channel
+                        ;; carries into the next.
+                        (destructuring-bind (gr gg gb) glow
+                          (setf pixel (+ pixel
+                                         (make-argb gr gg gb :alpha ga)))))))
+                  (put-pixel-argb ptr width height x y pixel))))))))))
+
+(defun bar-free-static (state)
+  "Release STATE's cached static layers and module scratch buffer."
+  (dolist (key '(:static-ptr :body-ptr))
+    (let ((ptr (gethash key state)))
+      (when (and ptr (not (cffi:null-pointer-p ptr)))
+        (cffi:foreign-free ptr))
+      (remhash key state)))
+  (dolist (key '(:static-spec :static-size :body-size))
+    (remhash key state)))
+
+(defun bar-static-layer (state spec)
+  "The buffer holding STATE's static layers as SPEC describes them,
+repainted only when SPEC differs from the one it was painted for, or
+on every call while *bar-static-cache-enabled* is NIL."
+  (let ((ptr (gethash :static-ptr state))
+        (size (* (getf spec :width) (getf spec :height))))
+    (unless (and ptr
+                 *bar-static-cache-enabled*
+                 (equal spec (gethash :static-spec state)))
+      (unless (and ptr (eql size (gethash :static-size state)))
+        (bar-free-static state)
+        (setf ptr (cffi:foreign-alloc :uint32 :count (max 1 size))
+              (gethash :static-ptr state) ptr
+              (gethash :static-size state) size))
+      (bar-paint-static ptr spec)
+      (setf (gethash :static-spec state) spec))
+    ptr))
+
+(defun bar-body-buffer (state width height)
+  "STATE's WIDTH x HEIGHT scratch buffer for drawing the modules of a
+padded bar, allocated on first use and when the size changes."
+  (let ((ptr (gethash :body-ptr state))
+        (size (* width height)))
+    (unless (and ptr (eql size (gethash :body-size state)))
+      (when ptr (cffi:foreign-free ptr))
+      (setf ptr (cffi:foreign-alloc :uint32 :count (max 1 size))
+            (gethash :body-ptr state) ptr
+            (gethash :body-size state) size))
+    ptr))
+
+(defun bar-copy-rows (dst dst-width dst-height src src-width src-height
+                      rows width &key (dst-x 0) (dst-y 0) (src-x 0) (src-y 0))
+  "Copy ROWS rows of WIDTH pixels from (SRC-X SRC-Y) of the SRC-WIDTH x
+SRC-HEIGHT buffer SRC to (DST-X DST-Y) of the DST-WIDTH x DST-HEIGHT
+buffer DST. Signals an error when a row starts outside either buffer
+or runs past its right edge."
+  (assert (and (<= (+ dst-x width) dst-width) (<= (+ src-x width) src-width)))
+  (dotimes (row rows)
+    (let ((to (surface-index dst-width dst-height dst-x (+ dst-y row)))
+          (from (surface-index src-width src-height src-x (+ src-y row))))
+      (assert (and to from))
+      (cffi:foreign-funcall "memcpy"
+                            :pointer (cffi:inc-pointer dst (* 4 to))
+                            :pointer (cffi:inc-pointer src (* 4 from))
+                            :unsigned-long (* 4 width)
+                            :pointer))))
+
 (defun %bar-render (state)
-  "Render the bar content into the shm buffer and commit the surface."
+  "Render the bar into the shm buffer and commit the surface. The
+static layers come from the cache (see bar-static-layer); the modules
+and the hover veil are drawn over them, into the body of a padded
+surface. Hitboxes are in body coordinates."
   (let* ((ptr (gethash :shm-ptr state))
-         (width (gethash :width state))
-         (height (gethash :height state))
+         (surface-width (gethash :width state))
+         (surface-height (gethash :height state))
+         (pad (gethash :pad state 0))
+         (width (- surface-width (* 2 pad)))
+         (height (- surface-height (* 2 pad)))
          (padding (max (config-getf '(:bar) :padding :default 6)
                        (+ (config-getf '(:bar) :corner-radius :default 10)
                           (config-getf '(:bar) :padding :default 6)))))
-    (when (or (null ptr) (cffi:null-pointer-p ptr))
+    (when (or (null ptr) (cffi:null-pointer-p ptr)
+              (not (plusp width)) (not (plusp height)))
       (return-from %bar-render))
-    (multiple-value-bind (br bg bb) (theme-rgb :bar-background)
-      (multiple-value-bind (fr fg fb) (theme-rgb :bar-foreground)
-        (let ((margin (config-getf '(:bar) :margin :default 8)))
-          (if (plusp (config-getf '(:bar) :corner-radius :default 10))
-              (multiple-value-bind (rdr rdg rdb) (theme-rgb :bar-border)
-                (paint-rounded-surface ptr width height br bg bb
-                                        :alpha (bar-surface-alpha)
-                                        :radius (config-getf '(:bar)
-                                                  :corner-radius :default 10)
-                                        :border-r rdr :border-g rdg
-                                        :border-b rdb))
-              ;; margin 0: the classic full-strip bar
-              (bar-clear ptr width height br bg bb)))
-        (let ((y (floor (- height (font-line-height)) 2)))
-          (setf *bar-hitboxes* nil)
-          ;; Left segment
-          (let ((x padding))
-            (dolist (module (bar-segment-modules :left))
-              (setf x (bar-draw-segment-item ptr width height x y module
-                                            fr fg fb br bg bb))))
-          ;; Center segment
-          (let* ((modules (bar-segment-modules :center))
-                 (total (bar-segment-width modules))
-                 (x (floor (- width total) 2)))
-            (dolist (module modules)
-              (setf x (bar-draw-segment-item ptr width height x y module
-                                            fr fg fb br bg bb))))
-          ;; Right segment
-          (let* ((modules (bar-segment-modules :right))
-                 (total (bar-segment-width modules))
-                 (x (- width padding total)))
-            (dolist (module modules)
-              (setf x (bar-draw-segment-item ptr width height x y module
-                                            fr fg fb br bg bb))))
-          ;; Hover: a subtle rounded accent fill under the pointer
-          (when (and *bar-pointer-x*
-                     (>= *bar-pointer-x* 0) (< *bar-pointer-x* width))
-            (multiple-value-bind (ar ag ab) (theme-rgb :bar-hover)
-              (dolist (hb *bar-hitboxes*)
-                (when (and (<= (second hb) *bar-pointer-x*)
-                           (< *bar-pointer-x* (third hb)))
-                  (blend-rounded-rect ptr width height
-                                      (second hb) 2
-                                      (- (third hb) (second hb)) (- height 4)
-                                      ar ag ab :alpha 35 :radius 4))))))))
-    ;; stamp the hovered module even when no veil was drawn, so the
-    ;; tick loop re-renders when the pointer leaves the bar
-    (setf *bar-hover-rendered* (bar-hover-module-now))
-    (wl:wl-surface.attach (gethash :surface state) (gethash :wl-buffer state) 0 0)
-    (wl:wl-surface.damage (gethash :surface state) 0 0 width height)
-    (wl:wl-surface.commit (gethash :surface state))))
+    (let* ((active (bar-ostate-active-p))
+           (static (bar-static-layer
+                    state (bar-static-spec surface-width surface-height
+                                           pad active)))
+           (body (if (zerop pad)
+                     ptr
+                     (bar-body-buffer state width height))))
+      (cffi:foreign-funcall "memcpy" :pointer ptr :pointer static
+                            :unsigned-long (* 4 surface-width surface-height)
+                            :pointer)
+      (unless (zerop pad)
+        (bar-copy-rows body width height static surface-width surface-height
+                       height width :src-x pad :src-y pad))
+      (multiple-value-bind (br bg bb) (parse-hex-color
+                                       (bar-background-color active))
+        (multiple-value-bind (fr fg fb) (theme-rgb :bar-foreground)
+          (let ((y (floor (- height (font-line-height)) 2))
+                (*bar-hitboxes* nil))
+            ;; Left segment
+            (let ((x padding))
+              (dolist (module (bar-ostate-segment-modules :left))
+                (setf x (bar-draw-segment-item body width height x y module
+                                              fr fg fb br bg bb))))
+            ;; Center segment
+            (let* ((modules (bar-ostate-segment-modules :center))
+                   (total (bar-segment-width modules))
+                   (x (floor (- width total) 2)))
+              (dolist (module modules)
+                (setf x (bar-draw-segment-item body width height x y module
+                                              fr fg fb br bg bb))))
+            ;; Right segment
+            (let* ((modules (bar-ostate-segment-modules :right))
+                   (total (bar-segment-width modules))
+                   (x (- width padding total)))
+              (dolist (module modules)
+                (setf x (bar-draw-segment-item body width height x y module
+                                              fr fg fb br bg bb))))
+            ;; Hover: a subtle rounded accent fill under the pointer
+            (when (and *bar-pointer-x*
+                       (or (null *bar-pointer-ostate*)
+                           (eq state *bar-pointer-ostate*))
+                       (>= *bar-pointer-x* 0) (< *bar-pointer-x* width))
+              (multiple-value-bind (ar ag ab) (theme-rgb :bar-hover)
+                (dolist (hb *bar-hitboxes*)
+                  ;; workspace cells sit inside their module's box
+                  (when (and (not (and (consp (first hb))
+                                       (eq (first (first hb)) :workspace-cell)))
+                             (<= (second hb) *bar-pointer-x*)
+                             (< *bar-pointer-x* (third hb)))
+                    (blend-rounded-rect body width height
+                                        (second hb) 2
+                                        (- (third hb) (second hb)) (- height 4)
+                                        ar ag ab :alpha 35 :radius 4)))))
+            (setf (gethash :hitboxes state) *bar-hitboxes*))))
+      (unless (zerop pad)
+        (bar-copy-rows ptr surface-width surface-height body width height
+                       height width :dst-x pad :dst-y pad))))
+  ;; stamp the hovered module even when no veil was drawn, so the
+  ;; tick loop re-renders when the pointer leaves the bar
+  (setf *bar-hover-rendered* (bar-hover-key))
+  (wl:wl-surface.attach (gethash :surface state) (gethash :wl-buffer state) 0 0)
+  (wl:wl-surface.damage (gethash :surface state) 0 0
+                        (gethash :width state) (gethash :height state))
+  (wl:wl-surface.commit (gethash :surface state)))
 
 (defvar *bar-render-lock* (bt:make-lock "bar-render")
   "Serializes bar rendering. Two threads call bar-render: the main
@@ -897,20 +1490,16 @@ fatal (a freetype face corrupts under concurrent FT_Load_Char, see
 font.lisp's *font-lock*).")
 
 (defun bar-render (ostate)
-  "Render ONE output's bar into its own buffer; its hitboxes land
-in the ostate (dynamically collected — the draw code keeps pushing
-to *bar-hitboxes*)."
+  "Render ONE output's bar into its own buffer and commit it, as that
+output's bar (see with-bar-ostate). Its hitboxes land in OSTATE."
   (bt:with-lock-held (*bar-render-lock*)
-    (let ((*bar-hitboxes* nil))
-      (%bar-render ostate)
-      (setf (gethash :hitboxes ostate) *bar-hitboxes*))))
+    (with-bar-ostate (ostate)
+      (%bar-render ostate))))
 
 (defun bar-render-all ()
-  "Render every open output's bar: same content, each surface its
-own buffer and its own hitboxes (segment x-offsets differ per
-output width)."
-  (dolist (ostate (loop for o being the hash-values of *bar-output-states*
-                        collect o))
+  "Render every mapped output's bar, each into its own buffer with its
+own hitboxes."
+  (dolist (ostate (bar-ostates))
     (when (gethash :mapped ostate)
       (bar-render ostate))))
 
@@ -922,7 +1511,9 @@ output width)."
 ;;; --- Shm buffer management ---
 
 (defun bar-destroy-shm (state)
-  "Release the bar's shared memory resources."
+  "Release the bar's shared memory resources and its cached static
+layers."
+  (bar-free-static state)
   (when (gethash :wl-buffer state)
     (wl:wl-buffer.destroy (gethash :wl-buffer state)))
   (when (gethash :wl-pool state)
@@ -986,18 +1577,16 @@ Return T, or NIL when the shm file or mapping cannot be created."
 ;;; --- Connection lifecycle ---
 
 (defun bar-bind-global (state registry name interface version)
-  "Bind a registry global for the bar."
+  "Bind a registry global for the bar. Every wl_output joins STATE's
+:outputs, its global name kept under :output-names."
   (let ((iface-class (wl:find-interface-named interface)))
     (when iface-class
       (cond
         ((string= interface "wl_compositor")
-         ;; Cap at version 5, mirroring the WM's bind: wl_surface v6
-         ;; added preferred_buffer_scale/transform events our wayflan
-         ;; bindings cannot demarshal — one such event desyncs the
-         ;; bar's whole event stream ("Malformed Wayland message",
-         ;; destroyed proxies, a dead bar). This was the WM-side fix
-         ;; (wm-protocol.lisp) that the bar's own connection never
-         ;; got.
+         ;; Cap at version 5: wl_surface v6 adds
+         ;; preferred_buffer_scale/transform events the wayflan
+         ;; bindings cannot demarshal, and one such event desyncs the
+         ;; connection's whole event stream.
          (let ((v (min version 5)))
            (setf (gethash :compositor state)
                  (wl:wl-registry.bind registry name iface-class v))))
@@ -1008,11 +1597,16 @@ Return T, or NIL when the shm file or mapping cannot be created."
          (setf (gethash :layer-shell state)
                (wl:wl-registry.bind registry name iface-class version)))
         ((string= interface "wl_output")
-         ;; per-output bars: bind EVERY output (hotplug arrivals
-         ;; come through here too — the registry hook keeps firing)
-         (let ((output (wl:wl-registry.bind registry name iface-class
-                                            version)))
-           (pushnew output (gethash :outputs state))))
+         ;; per-output bars: bind EVERY output (hotplug arrivals come
+         ;; through here too, the registry hook keeps firing)
+         (unless (bar-output-named state name)
+           (let ((output (wl:wl-registry.bind registry name iface-class
+                                              version))
+                 (names (or (gethash :output-names state)
+                            (setf (gethash :output-names state)
+                                  (make-hash-table)))))
+             (setf (gethash output names) name)
+             (pushnew output (gethash :outputs state)))))
         ((and (string= interface "wl_seat")
               (null (gethash :seat state)))
          (setf (gethash :seat state)
@@ -1025,7 +1619,8 @@ Return T, or NIL when the shm file or mapping cannot be created."
     (:configure
      (destructuring-bind (serial width height) args
        (let ((w (if (plusp width) width 0))
-             (h (config-getf '(:bar) :height :default 28)))
+             (h (+ (config-getf '(:bar) :height :default 28)
+                   (* 2 (gethash :pad state 0)))))
          (setf (gethash :width state) w
                (gethash :height state) h)
          (rwm:zwlr-layer-surface-v1.ack-configure layer-surface serial)
@@ -1034,14 +1629,13 @@ Return T, or NIL when the shm file or mapping cannot be created."
            (bar-render state)
            (setf (gethash :mapped state) t)))))
     (:closed
-     ;; River closed this output's layer surface (the output went
-     ;; away, or the surface was killed). Drop THIS output's bar;
-     ;; the process only dies when no bars remain — the WM's
-     ;; supervisor restarts us within 15s if it comes to that.
-     (format t "~&; Rhizome: bar: layer surface closed by compositor~%")
-     (bar-close-surface state)
-     (when (zerop (hash-table-count *bar-output-states*))
-       (setf *bar-running* nil)))))
+     ;; Only this output's bar goes; the others keep running. It
+     ;; reopens after *bar-reopen-delay* while its output remains.
+     (format t "~&; Rhizome: bar: compositor closed the bar on wl_output ~A~%"
+             (gethash :global-name state))
+     (setf (gethash (gethash :output state) *bar-closed-at*)
+           (get-universal-time))
+     (bar-close-surface state))))
 
 ;;; --- Change detection ---
 ;;;
@@ -1049,41 +1643,57 @@ Return T, or NIL when the shm file or mapping cannot be created."
 ;;; module values) at the configured :interval and only re-renders the
 ;;; buffer when something actually changed, so a fast poll is cheap.
 
-(defparameter *bar-last-content* nil
-  "Printed representation of the last rendered content.")
-
-(defun bar-content-changed-p ()
-  "Whether any configured module's rendered parts changed since the
-last commit. Re-renders are skipped when nothing changed."
-  (let* ((modules (append (bar-segment-modules :left)
-                           (bar-segment-modules :center)
-                           (bar-segment-modules :right)))
-         (sig (with-output-to-string (s)
-                (dolist (module modules)
-                  (princ module s)
-                  (princ " = " s)
-                  (prin1 (bar-module-parts module) s)
-                  (terpri s)))))
-    (unless (equal sig *bar-last-content*)
-      (setf *bar-last-content* sig)
-      t)))
+(defun bar-content-changed-p (ostate)
+  "True when a module OSTATE's bar draws rendered differently, or its
+active background changed, since OSTATE's last check. Records the new
+content on OSTATE."
+  (with-bar-ostate (ostate)
+    (let* ((modules (append (bar-ostate-segment-modules :left)
+                            (bar-ostate-segment-modules :center)
+                            (bar-ostate-segment-modules :right)))
+           (sig (with-output-to-string (s)
+                  (prin1 (bar-ostate-active-p) s)
+                  (terpri s)
+                  (dolist (module modules)
+                    (princ module s)
+                    (princ " = " s)
+                    (prin1 (bar-module-parts module) s)
+                    (terpri s)))))
+      (unless (equal sig (gethash :last-content ostate))
+        (setf (gethash :last-content ostate) sig)
+        t))))
 
 ;;; --- Pointer handling (clickable modules) ---
 
+(defun bar-hit-at (x)
+  "The hitbox (module start-x end-x) containing X on the pointer's
+bar (see bar-pointer-hitboxes), or NIL."
+  (find-if (lambda (hb)
+             (and (<= (second hb) x)
+                  (< x (third hb))))
+           (bar-pointer-hitboxes)))
+
+(defun bar-pointer-entry ()
+  "The snapshot entry of the output under the pointer's bar, or NIL."
+  (when *bar-pointer-ostate*
+    (bar-output-entry (bar-snapshot)
+                      (gethash :global-name *bar-pointer-ostate*))))
+
 (defun bar-hover-module-now ()
-  "The module under the pointer (or '%none), from the CURRENT
+  "The module under the pointer (or '%none), from the current
 hitboxes and pointer position."
-  (or (and *bar-pointer-x*
-            (let ((*bar-hitboxes* (bar-pointer-hitboxes)))
-              (bar-module-at *bar-pointer-x*)))
+  (or (and *bar-pointer-x* (bar-module-at *bar-pointer-x*))
       '%none))
 
+(defun bar-hover-key ()
+  "What the hover veil depends on: the pointer's bar and the module
+under the pointer. Compared with EQUAL against *bar-hover-rendered*,
+so moving between two bars over modules of the same name re-renders."
+  (list *bar-pointer-ostate* (bar-hover-module-now)))
+
 (defun bar-module-at (x)
-  "The module whose rendered area contains X, or NIL."
-  (let ((hit (find-if (lambda (hb)
-                        (and (<= (second hb) x)
-                             (< x (third hb))))
-                      (bar-pointer-hitboxes))))
+  "The module whose rendered area on the pointer's bar contains X, or NIL."
+  (let ((hit (bar-hit-at x)))
     (when hit (first hit))))
 
 (defun bar-run-command (command)
@@ -1103,25 +1713,41 @@ entries carry their actions inline."
         (t (config-getf (list :modules module) key :default nil))))
 
 (defun bar-handle-click (x)
-  "Handle a left click at X: run the module's :on-click command."
-  (let* ((hit (find-if (lambda (hb)
-                         (and (<= (second hb) x)
-                              (< x (third hb))))
-                       (bar-pointer-hitboxes)))
-         (module (first hit)))
-    (when module
+  "Handle a left click at X: switch to a clicked workspace cell, act
+on a tray item, or run the module's :on-click command."
+  (let* ((hit (bar-hit-at x))
+         (module (first hit))
+         (cell (find-if (lambda (hb)
+                          (and (consp (first hb))
+                               (eq (first (first hb)) :workspace-cell)
+                               (<= (second hb) x)
+                               (< x (third hb))))
+                        (bar-pointer-hitboxes))))
+    (when (or module cell)
       (cond
+        ;; Workspace cell: switch to it via IPC. Under
+        ;; (:bar :per-output-content) on this bar's screen, by connector
+        ;; name, else by wl_output global name; otherwise on the
+        ;; current screen.
+        (cell
+         (destructuring-bind (number connector) (second (first cell))
+           (let ((entry (bar-pointer-entry)))
+             (format t "~&; Rhizome: bar: click workspace ~A~%" number)
+             (bar-run-command
+               (if (or connector
+                       (not (bar-per-output-content-p))
+                       (null (getf entry :wl-output)))
+                   (format nil "rhizome-cmd switch-workspace ~A~@[ ~A~]"
+                           number connector)
+                   (format nil "rhizome-cmd \"(rhizome:bar-switch-workspace ~D ~D)\""
+                           (- number (getf entry :index-base 1) -1)
+                           (getf entry :wl-output)))))))
         ;; Tray item: Activate / SecondaryActivate on the item
         ((and (listp module) (getf module :name))
          (format t "~&; Rhizome: bar: tray click ~A~%" (getf module :name))
          (tray-click module))
-        ;; Workspace numbers: switch to the clicked workspace via IPC
-        ((eq module :workspaces)
-         (let ((workspace (1+ (floor (- x (second hit)) 8))))
-           (when (<= 1 workspace (getf (bar-snapshot) :workspace-count 9))
-             (format t "~&; Rhizome: bar: click workspace ~D~%" workspace)
-             (bar-run-command
-               (format nil "rhizome-cmd switch-workspace ~D" workspace)))))
+        ;; The workspaces module outside any cell does nothing
+        ((eq module :workspaces))
         (t
          (format t "~&; Rhizome: bar: click on ~A~%" module)
          (let ((command (bar-module-action module :on-click)))
@@ -1132,10 +1758,7 @@ entries carry their actions inline."
   "Handle a right click at X: a tray item opens its dbusmenu via
 the WM's prompt machinery (IPC round-trip: the menu data lives
 here, the prompt surfaces live there)."
-  (let* ((hit (find-if (lambda (hb)
-                         (and (<= (second hb) x)
-                              (< x (third hb))))
-                       (bar-pointer-hitboxes)))
+  (let* ((hit (bar-hit-at x))
          (module (first hit)))
     (when (and (listp module) (getf module :name) (getf module :menu))
       (format t "~&; Rhizome: bar: tray menu ~A~%" (getf module :name))
@@ -1164,28 +1787,32 @@ here, the prompt surfaces live there)."
       (command
        (bar-run-command command)))))
 
+(defun bar-body-x (ostate x)
+  "Surface x X on OSTATE's bar as a body x, the coordinate the
+hitboxes use: rounded, less the surface padding."
+  (- (round x) (if ostate (gethash :pad ostate 0) 0)))
+
 (defun bar-pointer-event (event-name args)
   "Handle wl_pointer events on the bar surface."
   (handler-case
       (case event-name
         (:enter
-         ;; wayflan's arity here has varied by event (the serial may
-         ;; ride along); take the LAST three args: surface x y
+         ;; wayflan's arity here has varied (the serial may ride
+         ;; along); take the LAST three args: surface x y. The surface
+         ;; names the bar.
          (let* ((a (last args 3))
                 (surface (first a))
                 (x (second a)))
            (setf *bar-pointer-ostate*
-                   (gethash surface *bar-surface-states*)
-                 *bar-pointer-x* (and x (round x)))))
+                 (values (gethash surface *bar-surface-states*))
+                 *bar-pointer-x* (and x (bar-body-x *bar-pointer-ostate* x)))))
         (:leave
-         (destructuring-bind (surface) args
-           (declare (ignore surface))
-           (setf *bar-pointer-ostate* nil
-                 *bar-pointer-x* nil)))
+         (setf *bar-pointer-ostate* nil
+               *bar-pointer-x* nil))
         (:motion
          (destructuring-bind (time x y) args
            (declare (ignore time y))
-           (setf *bar-pointer-x* (round x))))
+           (setf *bar-pointer-x* (bar-body-x *bar-pointer-ostate* x))))
         (:button
          (destructuring-bind (serial time button state) args
            (declare (ignore serial time))
@@ -1232,9 +1859,9 @@ here, the prompt surfaces live there)."
 (defun bar-open-surface (state output)
   "Create the bar's layer surface on OUTPUT: anchored to the top,
 inset by (:bar :margin), with an exclusive zone of twice the margin
-plus the height. The compositor's configure event maps it. Per
-output: its own state hash (surface, shm buffer, hitboxes),
-registered in *bar-output-states* / *bar-surface-states*."
+plus the height. The compositor's configure event maps it. The output
+gets its own ostate (surface, shm buffer, hitboxes), registered in
+*bar-output-states* and *bar-surface-states*. Returns the ostate."
   (let* ((ostate (make-hash-table))
          (surface (wl:wl-compositor.create-surface
                     (gethash :compositor state)))
@@ -1243,10 +1870,13 @@ registered in *bar-output-states* / *bar-surface-states*."
              (gethash :layer-shell state) surface
              output :top "rhizome-bar"))
          (margin (config-getf '(:bar) :margin :default 8))
-         (height (config-getf '(:bar) :height :default 28)))
+         (height (config-getf '(:bar) :height :default 28))
+         (pad (bar-glow-pad)))
     (setf (gethash :output ostate) output
+          (gethash :global-name ostate) (bar-output-global-name state output)
           (gethash :shm ostate) (gethash :shm state)
-          (gethash :height ostate) height
+          (gethash :pad ostate) pad
+          (gethash :height ostate) (+ height (* 2 pad))
           (gethash :surface ostate) surface
           (gethash :layer-surface ostate) layer-surface)
     (setf (gethash output *bar-output-states*) ostate
@@ -1256,17 +1886,19 @@ registered in *bar-output-states* / *bar-surface-states*."
                                        event-name args))
           (wl:wl-proxy-hooks layer-surface))
     (rwm:zwlr-layer-surface-v1.set-anchor layer-surface '(:top :left :right))
-    (rwm:zwlr-layer-surface-v1.set-margin layer-surface margin margin 0 margin)
-    (rwm:zwlr-layer-surface-v1.set-exclusive-zone layer-surface
-                                                  (+ (* 2 margin) height))
-    (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity layer-surface :none)
-    (rwm:zwlr-layer-surface-v1.set-size layer-surface 0 height)
+    (multiple-value-bind (side surface-height zone)
+        (bar-surface-geometry height margin pad)
+      (rwm:zwlr-layer-surface-v1.set-margin layer-surface side side 0 side)
+      (rwm:zwlr-layer-surface-v1.set-exclusive-zone layer-surface zone)
+      (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity layer-surface :none)
+      (rwm:zwlr-layer-surface-v1.set-size layer-surface 0 surface-height))
     (wl:wl-surface.commit surface)
     ostate))
 
 (defun bar-close-surface (ostate)
-  "Destroy one output's bar: layer surface, wl_surface and shm
-buffer. River drops that output's exclusive zone with the surface."
+  "Destroy one output's bar: layer surface, wl_surface and shm buffer,
+and forget OSTATE. River drops that output's exclusive zone with the
+surface."
   (when (gethash :layer-surface ostate)
     (rwm:zwlr-layer-surface-v1.destroy (gethash :layer-surface ostate)))
   (when (gethash :surface ostate)
@@ -1276,26 +1908,75 @@ buffer. River drops that output's exclusive zone with the surface."
     (setf *bar-pointer-ostate* nil *bar-pointer-x* nil))
   (remhash (gethash :output ostate) *bar-output-states*)
   (remhash (gethash :surface ostate) *bar-surface-states*)
-  (setf *bar-last-content* nil))
+  (setf (gethash :layer-surface ostate) nil
+        (gethash :surface ostate) nil
+        (gethash :mapped ostate) nil
+        (gethash :last-content ostate) nil))
 
 (defun bar-sync-visibility (state)
-  "Open or close the bar's surfaces to match :bar-hidden in the WM
-snapshot: a bar on EVERY bound output, or none."
-  (let ((hidden (getf (bar-snapshot) :bar-hidden))
-        (outputs (gethash :outputs state)))
-    (cond (hidden
-           (dolist (ostate (loop for o being the hash-values
-                                    of *bar-output-states*
-                                  collect o))
-             (bar-close-surface ostate)))
-          (t
-           (dolist (output outputs)
-             (unless (gethash output *bar-output-states*)
+  "Open or close each bound output's bar in STATE to match the WM
+snapshot (see bar-output-wanted-p): by default a bar on every output,
+or none while the bar is hidden."
+  (let ((snapshot (bar-snapshot)))
+    (dolist (output (gethash :outputs state))
+      (let ((want (bar-output-wanted-p state output snapshot))
+            (ostate (gethash output *bar-output-states*)))
+        (cond ((and ostate (not want))
+               (bar-close-surface ostate))
+              ((and want (null ostate))
                (bar-open-surface state output)))))))
+
+(defvar *bar-applied-settings* nil
+  "The :settings snapshot entry the bar process last applied.")
+
+(defun bar-geometry ()
+  "The :bar settings that size the layer surface: (HEIGHT MARGIN PAD),
+PAD from bar-glow-pad."
+  (list (config-getf '(:bar) :height :default 28)
+        (config-getf '(:bar) :margin :default 8)
+        (bar-glow-pad)))
+
+(defun bar-adopt-settings (state settings)
+  "Apply SETTINGS, the :settings entry of the WM snapshot (see
+BAR-PUSHED-SETTINGS), in the bar process: replace the :bar, :modules,
+and :theme config groups, draw from the pushed theme, re-resolve the
+font, and render every bar again. Reopens each open bar's surface
+when the height or margin changed. Returns T when SETTINGS differ from
+the last applied, NIL when they match or are NIL."
+  (when (and settings (not (equal settings *bar-applied-settings*)))
+    (let ((geometry (bar-geometry))
+          (config (copy-list *config*))
+          (theme (getf settings :theme-table))
+          (name (getf (getf settings :theme) :name)))
+      (setf (getf config :bar) (getf settings :bar)
+            (getf config :modules) (getf settings :modules)
+            (getf config :theme) (getf settings :theme))
+      (setf *config* config
+            *bar-applied-settings* settings)
+      (clear-theme-cache)
+      (when (and (stringp name)
+                 (listp theme)
+                 (theme-table-p (getf theme :roles))
+                 (theme-table-p (getf theme :elements)))
+        (bt:with-recursive-lock-held (*theme-cache-lock*)
+          (setf (gethash name *theme-cache*) theme)))
+      (clrhash *bar-cache*)
+      (font-apply-config)
+      (let ((reopen (not (equal geometry (bar-geometry)))))
+        (dolist (ostate (bar-ostates))
+          (setf (gethash :last-content ostate) nil)
+          (when reopen
+            (let ((output (gethash :output ostate)))
+              (bar-close-surface ostate)
+              (bar-open-surface state output)))))
+      t)))
 
 (defun bar-run-loop (state)
   "Open the bar's Wayland connection and drive its tick loop. Each
-tick opens or closes the bar's surface to follow the WM snapshot."
+tick applies the settings the WM pushed in its snapshot, then opens or
+closes each output's bar to follow the snapshot and re-renders the bars
+whose content changed, every bar when the tray changed or the pointer
+moved onto another module."
   (flet ((safe-roundtrip (display)
            ;; Wayflan raises on events it cannot decode (e.g. wl_shm
            ;; advertises non-standard fourcc formats); skip and carry on.
@@ -1307,16 +1988,21 @@ tick opens or closes the bar's surface to follow the WM snapshot."
            (handler-case
                (wl:wl-display-dispatch-event display)
              (error (e)
-               (format t "~&; Rhizome: bar: ignored event error: ~A~%" e)))))
+               (format t "~&; Rhizome: bar: ignored event error: ~A~%" e))))
+         (settled-p ()
+           (every (lambda (ostate) (gethash :mapped ostate))
+                  (bar-ostates))))
     (handler-case
         (wl:with-open-display (display)
           (setf (gethash :display state) display)
-          (setf (gethash :height state) (config-getf '(:bar) :height :default 28))
           (let ((registry (wl:wl-display.get-registry display)))
             (push (lambda (event-name &rest args)
-                    (when (eq event-name :global)
-                      (destructuring-bind (name interface version) args
-                        (bar-bind-global state registry name interface version))))
+                    (case event-name
+                      (:global
+                       (destructuring-bind (name interface version) args
+                         (bar-bind-global state registry name interface version)))
+                      ((:global-remove :global_remove)
+                       (bar-forget-output state (first args)))))
                   (wl:wl-proxy-hooks registry))
             (safe-roundtrip display)
             (unless (and (gethash :compositor state)
@@ -1326,28 +2012,37 @@ tick opens or closes the bar's surface to follow the WM snapshot."
               (return-from bar-run-loop))
             ;; Pointer input for clickable modules
             (bar-setup-pointer state)
+            (bar-adopt-settings state (getf (bar-snapshot) :settings))
             (bar-sync-visibility state)
             (loop for i below 100
-                  until (or (bar-any-mapped-p)
-                            (null (gethash :outputs state))
-                            (not *bar-running*))
+                  until (or (settled-p) (not *bar-running*))
                   do (safe-roundtrip display)
                      (sleep 0.05))
             (loop while *bar-running*
-                  do (bar-sync-visibility state)
+                  do (bar-adopt-settings state
+                                         (getf (bar-snapshot) :settings))
+                     (bar-sync-visibility state)
                      (let ((tray-was *tray-changed*))
                        (tray-drain)
                        (when (/= tray-was *tray-changed*)
                          ;; new/removed items: invalidate content
-                         (setf *bar-last-content* nil)))
-                     (when (and (bar-any-mapped-p)
-                                (or (bar-content-changed-p)
-                                    (/= *tray-render-stamp*
-                                        *tray-changed*)
-                                    (not (eq (bar-hover-module-now)
-                                             *bar-hover-rendered*))))
-                       (setf *tray-render-stamp* *tray-changed*)
-                       (bar-render-all))
+                         (dolist (ostate (bar-ostates))
+                           (setf (gethash :last-content ostate) nil))))
+                     (handler-case (notifications-drain)
+                       (error (e)
+                         (format t "~&; Rhizome: notifications: ~A~%" e)))
+                     ;; pointer motion alone re-renders: the hover veil
+                     ;; follows the module under the pointer
+                     (let ((tray-dirty (/= *tray-render-stamp* *tray-changed*))
+                           (hover-moved (not (equal (bar-hover-key)
+                                                    *bar-hover-rendered*))))
+                       (dolist (ostate (bar-ostates))
+                         (when (and (gethash :mapped ostate)
+                                    (or (bar-content-changed-p ostate)
+                                        tray-dirty
+                                        hover-moved))
+                           (bar-render ostate)))
+                       (setf *tray-render-stamp* *tray-changed*))
                      (loop while (and *bar-running*
                                       (wl:wl-display-listen display))
                            do (safe-dispatch display))
@@ -1355,8 +2050,7 @@ tick opens or closes the bar's surface to follow the WM snapshot."
                        (format t "~&; Rhizome: bar: compositor connection lost~%")
                        (return))
                      (sleep (config-getf '(:bar) :interval :default 0.15)))
-            (dolist (ostate (loop for o being the hash-values
-                                     of *bar-output-states* collect o))
+            (dolist (ostate (bar-ostates))
               (bar-close-surface ostate))))
       (error (e)
         (format t "~&; Rhizome: bar thread error: ~A~%" e)))))
@@ -1376,6 +2070,9 @@ Runs in *bar-process-mode*: this process never spawns or stops bars,
 no matter what the user config asks for."
   (setf *bar-process-mode* t)
   (setf *bar-running* t)
+  ;; the WM's environment, so the WM's directories; only the WM moves
+  ;; files
+  (resolve-base-directories)
   (load-user-config)
   (font-ensure-initialized)
   ;; The tray lives here: this process owns the StatusNotifierWatcher
@@ -1383,6 +2080,11 @@ no matter what the user config asks for."
   (handler-case (tray-start)
     (error (e)
       (format t "~&; Rhizome: tray: startup failed: ~A~%" e)))
+  ;; The notification server lives here too; the window manager draws
+  ;; what it receives (notifications.lisp)
+  (handler-case (notifications-start)
+    (error (e)
+      (format t "~&; Rhizome: notifications: startup failed: ~A~%" e)))
   (let ((state (make-hash-table)))
     (setf *bar-state* state)
     (bar-run-loop state)
@@ -1403,9 +2105,6 @@ thread and the main thread both call it.")
 (defvar *bar-starting* nil
   "True while start-bar is launching a bar process.")
 
-(defvar *bar-launched-settings* nil
-  "The :bar settings, without :enabled, of the last bar launch.")
-
 (defun bar-alive-p ()
   "Whether a bar process is running or being launched — our own
 child, or one adopted from a previous WM."
@@ -1415,16 +2114,9 @@ child, or one adopted from a previous WM."
       (and *adopted-bar-pid*
            (external-pid-alive-p *adopted-bar-pid*))))
 
-(defun bar-settings ()
-  "The :bar config group without :enabled."
-  (let ((group (copy-list (config-get '(:bar)))))
-    (remf group :enabled)
-    group))
-
 (defun bar-log-path ()
-  "Pathname of the bar process's log file."
-  (merge-pathnames #P".cache/rhizome/bar.log"
-                   (rhizome-home)))
+  "Pathname of the bar process's log file, in the cache directory."
+  (merge-pathnames #P"bar.log" (cache-directory)))
 
 (defun bar-launch-argv ()
   "The argv that starts the bar process. Name the running core with
@@ -1451,11 +2143,8 @@ left behind by past incidents (they would stack on screen)."
     ;; than cold-started: a fresh SBCL is the 40-second black strip
     (let ((pids (external-bar-pids)))
       (when pids
-        (setf *adopted-bar-pid* (first pids)
-              ;; stamp the settings the adopted bar runs with, or
-              ;; apply-config's changed-settings comparison sees
-              ;; this WM's nil and restarts it anyway
-              *bar-launched-settings* (bar-settings))
+        ;; the adopted bar takes this WM's settings from the snapshot
+        (setf *adopted-bar-pid* (first pids))
         (reap-extra-bars *adopted-bar-pid*)
         (format t "~&; Rhizome: bar adopted (pid ~A)~%" *adopted-bar-pid*)
         (return-from start-bar)))
@@ -1470,7 +2159,6 @@ left behind by past incidents (they would stack on screen)."
            (ensure-directories-exist (bar-log-path))
            (with-open-file (s (bar-log-path) :direction :output
                               :if-exists :supersede))
-           (setf *bar-launched-settings* (bar-settings))
            (setf *bar-process*
                  (uiop:launch-program
                    (bar-launch-argv)
@@ -1560,10 +2248,29 @@ first. Exact-matches the run-bar eval, never the WM (its arg is
   "Maps each output to the height of its non-exclusive area, as river
 last reported it.")
 
+(defun bar-output-selected-p (output)
+  "True when the config puts a bar on OUTPUT. (:bar :outputs) is :all
+(the default), :primary (the leftmost output), or a list of 0-based
+indices into the outputs in left-to-right order. NIL while the bar is
+disabled."
+  (and (config-getf '(:bar) :enabled :default t)
+       (let ((spec (config-getf '(:bar) :outputs :default :all))
+             (sorted (all-outputs-sorted)))
+         (cond ((eq spec :primary) (eq output (first sorted)))
+               ((consp spec)
+                (let ((index (position output sorted :test #'eq)))
+                  (and index (member index spec) t)))
+               (t t)))))
+
+(defun bar-primary-output ()
+  "The leftmost output carrying a bar: the primary bar (see
+bar-ostate-segment-modules). NIL when no output carries one."
+  (find-if #'bar-output-selected-p (all-outputs-sorted)))
+
 (defun bar-zone-shown-p (&optional output)
   "True when river reports an exclusive zone at least as tall as the
-bar. With OUTPUT, on THAT output (no report at all for it counts as
-shown — the config fallback); without, on some output."
+bar on OUTPUT, or has reported no area for OUTPUT. Without OUTPUT:
+on some output, or no area reported at all."
   (let ((bar-height (config-getf '(:bar) :height :default 28)))
     (if output
         (let ((height (gethash output *bar-non-exclusive-heights*)))
@@ -1575,19 +2282,28 @@ shown — the config fallback); without, on some output."
                   thereis (>= (- (output-height out) height) bar-height))))))
 
 (defun bar-reserved-height (&optional output)
-  "Vertical pixels the layout must leave for the bar on OUTPUT (or,
-with no argument, when any output shows it): margin above + height +
-margin below, so windows tile with the same gap under the floating
-bar as above it. 0 when the bar is disabled, or when river reports
-that output's area but no exclusive zone at least as tall as the bar
-(hidden or still starting). The WM reserves this itself in its
-layout math because it positions windows explicitly — per output,
-so a bar on one output never pads another's layout."
+  "Vertical pixels the layout leaves for the bar on OUTPUT: margin
+above + height + margin below, so windows tile with the same gap under
+the floating bar as above it. 0 when OUTPUT carries no bar (see
+bar-output-selected-p), or when river reports an area for OUTPUT but
+no exclusive zone at least as tall as the bar (hidden or still
+starting). Without OUTPUT, the same test applies to any output. The
+WM reserves this itself because it positions windows explicitly."
   (if (and (config-getf '(:bar) :enabled :default t)
-           (bar-zone-shown-p output))
+           (if output
+               (and (bar-output-selected-p output)
+                    (bar-zone-shown-p output))
+               (bar-zone-shown-p)))
       (+ (* 2 (config-getf '(:bar) :margin :default 8))
          (config-getf '(:bar) :height :default 28))
       0))
+
+(defun bar-reservation (&optional output)
+  "The reserved bar space of every output, of OUTPUT, and the
+output-free value, as one list to compare across a change."
+  (list* (bar-reserved-height)
+         (and output (bar-reserved-height output))
+         (mapcar #'bar-reserved-height (all-outputs))))
 
 (defun bar-retile ()
   "Rescale every output's frame trees to the current reserved bar
@@ -1601,11 +2317,11 @@ space and request a manage sequence."
   "Record river's non-exclusive area HEIGHT for OUTPUT, or forget
 OUTPUT when HEIGHT is NIL. Re-tile when the reserved bar space
 changes."
-  (let ((before (bar-reserved-height output)))
+  (let ((before (bar-reservation output)))
     (if height
         (setf (gethash output *bar-non-exclusive-heights*) height)
         (remhash output *bar-non-exclusive-heights*))
-    (unless (eql before (bar-reserved-height output))
+    (unless (equal before (bar-reservation output))
       (bar-retile))))
 
 (defun toggle-bar ()
@@ -1647,28 +2363,33 @@ persists the intent in (:bar :enabled)."
           :name "rhizome-bar-supervisor")))
 
 (defun bar-apply-config ()
-  "Apply the current config to the bar. Disabling leaves a running bar
-process alive, and the bar reads :bar-hidden from the WM snapshot.
-Enabling starts a bar when none is alive, and restarts one only when
-the :bar settings differ from those it was launched with. WM-process
-only: any other process, the bar process (see *bar-process-mode*) or
-a test run included, must never start or stop bars, because stop-bar's
-pkill would reap the user's live bar."
+  "Apply the current config to the bar. A running bar process, launched
+or adopted, keeps running: it reads the :bar, :modules, and :theme
+settings and the active theme from the WM snapshot written here (see
+BAR-PUSHED-SETTINGS), and :bar-hidden when the bar is disabled.
+Enabling starts a bar when none is alive. WM-process only: any other
+process, the bar process (see *bar-process-mode*) or a test run
+included, must never start or stop bars, because stop-bar's pkill
+would reap the user's live bar."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from bar-apply-config))
   (when *bar-process-mode*
     (return-from bar-apply-config))
-  (let ((before (bar-reserved-height)))
-    (cond
-      ((not (config-getf '(:bar) :enabled :default t)))
-      ((not (bar-alive-p))
-       (start-bar))
-      ((not (equal (bar-settings) *bar-launched-settings*))
-       ;; The new process reads height, modules and colours from the
-       ;; config file.
-       (stop-bar)
-       (start-bar)))
+  (let ((before (bar-reservation)))
+    (when (and (config-getf '(:bar) :enabled :default t)
+               (not (bar-alive-p)))
+      (start-bar))
     (when *wm-proxy*
       (update-wm-snapshot))
-    (unless (eql before (bar-reserved-height))
+    (unless (equal before (bar-reservation))
       (bar-retile))))
+
+(defun bar-switch-workspace (workspace &optional wl-output-name)
+  "Switch the output whose wl_output global name is WL-OUTPUT-NAME to
+WORKSPACE; the current output when no output has that name. The bar
+sends this when a workspace number is clicked on an output's bar."
+  (let ((output (or (and wl-output-name
+                         (find-output-by-wl-name wl-output-name))
+                    (current-output))))
+    (when output
+      (switch-workspace workspace output))))

@@ -46,6 +46,9 @@ fullscreen request, or NIL for no preference.")
                :initform nil)
    (unreliable-pid :initarg :unreliable-pid :accessor window-unreliable-pid
                    :initform nil)
+   (registration :reader window-registration
+                 :initform (incf *window-registration-count*)
+                 :documentation "Registration number: higher is newer.")
    (decoration-hint :initarg :decoration-hint
                     :accessor window-decoration-hint :initform nil
                     :documentation "Latest decoration_hint keyword, or NIL.")
@@ -53,13 +56,33 @@ fullscreen request, or NIL for no preference.")
                     :documentation "Last decoration request sent: :ssd, :csd, or NIL.")
    (decoration-stale :accessor window-decoration-stale-p :initform nil
                      :documentation "True when a hint arrived since the last request.")
-   (registration :reader window-registration
-                 :initform (incf *window-registration-count*)
-                 :documentation "Registration number: higher is newer."))
+   (raw :initarg :raw :accessor window-raw-state :initform nil
+        :documentation "Raw mode: NIL, :raw (rhizome grabs only the
+escape key while the window has focus) or :suspended (the escape key
+plus the normal grabs)."))
   (:documentation "Represents a managed window in the river compositor."))
 
 (defvar *last-registered-window* nil
   "The most recently registered window, for auto-focus.")
+
+(defvar *window-parents* (make-hash-table :test #'eq)
+  "WINDOW -> the river_window_v1 proxy its last parent event named.")
+
+(defun window-has-parent-p (win)
+  "True when WIN's client set a parent window (a dialog or transient)."
+  (and (gethash win *window-parents*) t))
+
+(defun window-parent (win)
+  "The managed window WIN's client named as its parent, or NIL when it
+named none or the parent is not managed."
+  (let ((proxy (gethash win *window-parents*)))
+    (when proxy
+      (gethash proxy *windows*))))
+
+(defun forget-window-parent (win)
+  "Drop WIN's parent record."
+  (remhash win *window-parents*)
+  nil)
 
 ;;; --- Window numbering (StumpWM-style 1..9, then 0) ---
 
@@ -87,7 +110,7 @@ overflow number beyond 10 when they're all taken."
   "Forget WIN's number (window closed)."
   (remhash win *window-number-map*))
 
-(defun find-window-by-number (n &optional (output (first (all-outputs)))
+(defun find-window-by-number (n &optional (output (current-output))
                                       (workspace (current-workspace output)))
   "The window with number N on OUTPUT's WORKSPACE, if any."
   (find-if (lambda (win)
@@ -96,7 +119,7 @@ overflow number beyond 10 when they're all taken."
                   (eql (window-workspace win) workspace)))
            (all-windows)))
 
-(defun renumber-windows (&optional (output (first (all-outputs)))
+(defun renumber-windows (&optional (output (current-output))
                              (workspace (current-workspace output)))
   "Renumber the workspace's windows from 1 in number order
 (StumpWM's renumber)."
@@ -107,7 +130,7 @@ overflow number beyond 10 when they're all taken."
           for n from 1
           do (setf (gethash win *window-number-map*) n))))
 
-(defun repack-window-numbers (&optional (output (first (all-outputs)))
+(defun repack-window-numbers (&optional (output (current-output))
                                (workspace (current-workspace output)))
   "Fill gaps in the workspace's window numbers, keeping relative
 order (StumpWM's repack-window-numbers)."
@@ -116,7 +139,7 @@ order (StumpWM's repack-window-numbers)."
 (defun select-window-by-number (n)
   "Focus the window with number N on the current workspace, moving
 frame focus there with it (StumpWM's select-window-by-number)."
-  (let* ((out (first (all-outputs)))
+  (let* ((out (current-output))
          (ws (current-workspace out))
          (win (find-window-by-number n out ws)))
     (cond ((null win)
@@ -204,34 +227,77 @@ or NIL for no preference."
   (pushnew win *pending-fullscreen-requests*)
   (request-manage-dirty))
 
+(defun displace-fullscreen-windows (pending)
+  "Clear the fullscreen flag of every window that would share an
+output and workspace with another fullscreen window, so that at
+most one is fullscreen on each. A window in PENDING with the flag
+claims its output and workspace. PENDING is newest first, and the
+newest claim wins.
+Return the windows to send: the displaced ones, then PENDING."
+  (let ((claims '())
+        (displaced '()))
+    (labels ((slot (win)
+               (let ((output (fullscreen-output win)))
+                 (and output (cons output (window-workspace win)))))
+             (claimed-p (slot)
+               (and slot (assoc slot claims :test #'equal)))
+             (demote (win)
+               (setf (window-fullscreen-p win) nil
+                     (window-fullscreen-request-output win) nil)))
+      (dolist (win pending)
+        (when (window-fullscreen-p win)
+          (let ((slot (slot win)))
+            (cond ((null slot))
+                  ((claimed-p slot) (demote win))
+                  (t (push (cons slot win) claims))))))
+      (dolist (win (all-windows))
+        (when (and (window-fullscreen-p win)
+                   (not (member win pending))
+                   (claimed-p (slot win)))
+          (demote win)
+          (push win displaced)))
+      (append (nreverse displaced) pending))))
+
 (defun flush-fullscreen-requests ()
   "Send each queued window's fullscreen state to river and empty the
 queue. Call inside a manage sequence.
 A window with the fullscreen flag gets fullscreen on FULLSCREEN-OUTPUT
 and inform_fullscreen.
 Any other window gets exit_fullscreen and inform_not_fullscreen.
+A window going fullscreen takes the output and workspace over: any
+other fullscreen window there leaves fullscreen in the same pass
+(see DISPLACE-FULLSCREEN-WINDOWS).
 A fullscreen request with no known output is dropped, and the
 window's fullscreen flag and requested output are cleared.
 A request that signals an error is logged and dropped."
-  (dolist (win *pending-fullscreen-requests*)
-    (handler-case
-        (let ((proxy (window-proxy win)))
-          (if (window-fullscreen-p win)
-              (let ((output (fullscreen-output win)))
-                (cond (output
-                       (rwm:river-window-v1.fullscreen proxy output)
-                       (rwm:river-window-v1.inform-fullscreen proxy))
-                      (t
-                       ;; River never saw it: match its state
-                       (setf (window-fullscreen-p win) nil
-                             (window-fullscreen-request-output win) nil)
-                       (format t "~&; Rhizome: no output for fullscreen request~%"))))
-              (progn
-                (rwm:river-window-v1.exit-fullscreen proxy)
-                (rwm:river-window-v1.inform-not-fullscreen proxy))))
-      (error (e)
-        (format t "~&; Rhizome: fullscreen request failed: ~A~%" e))))
-  (setf *pending-fullscreen-requests* nil))
+  (let ((queue (handler-case
+                   (displace-fullscreen-windows *pending-fullscreen-requests*)
+                 (error (e)
+                   (format t "~&; Rhizome: fullscreen handover failed: ~A~%" e)
+                   *pending-fullscreen-requests*))))
+    (setf *pending-fullscreen-requests* nil)
+    (dolist (win queue)
+      (handler-case
+          (let ((proxy (window-proxy win)))
+            (if (window-fullscreen-p win)
+                (let ((output (fullscreen-output win)))
+                  (cond (output
+                         (rwm:river-window-v1.fullscreen proxy output)
+                         (rwm:river-window-v1.inform-fullscreen proxy)
+                         (focus-log "fullscreen-on"
+                                    :window (focus-log-window win)
+                                    :output (focus-log-proxy-id output)))
+                        (t
+                         ;; River never saw it: match its state
+                         (setf (window-fullscreen-p win) nil
+                               (window-fullscreen-request-output win) nil)
+                         (format t "~&; Rhizome: no output for fullscreen request~%"))))
+                (progn
+                  (rwm:river-window-v1.exit-fullscreen proxy)
+                  (rwm:river-window-v1.inform-not-fullscreen proxy)
+                  (focus-log "fullscreen-off" :window (focus-log-window win)))))
+        (error (e)
+          (format t "~&; Rhizome: fullscreen request failed: ~A~%" e))))))
 
 (defun toggle-fullscreen (win)
   "Toggle WIN's fullscreen (StumpWM's C-t F11) on the next manage pass.
@@ -250,7 +316,8 @@ Does nothing when WIN is NIL."
             (apply #'handle-window-event win event-name args))
           (wl:wl-proxy-hooks proxy))
     (run-hook :window-created win)
-    (format t "~&; Rhizome: new window registered~%")))
+    (format t "~&; Rhizome: new window registered~%")
+    (focus-log "window-map" :window (focus-log-window win))))
 
 (defun handle-window-event (win event-name &rest args)
   "Dispatch river_window_v1 events for WIN."
@@ -266,7 +333,8 @@ Does nothing when WIN is NIL."
            (when (and (window-floating-p win)
                       (not (window-float-width win)))
              (setf (window-float-width win) width
-                   (window-float-height win) height))))
+                   (window-float-height win) height))
+           (run-hook :window-resized win width height)))
 
         (:dimensions-hint
          (destructuring-bind (min-w min-h max-w max-h) args
@@ -281,6 +349,17 @@ Does nothing when WIN is NIL."
          (destructuring-bind (hint) args
            (setf (window-decoration-hint win) hint
                  (window-decoration-stale-p win) t)
+           (request-manage-dirty)))
+
+        (:parent
+         ;; A null parent clears it
+         (destructuring-bind (parent) args
+           (if parent
+               (progn
+                 (setf (gethash win *window-parents*) parent)
+                 ;; A parent named just after map still makes a dialog
+                 (float-late-dialog win))
+               (remhash win *window-parents*))
            (request-manage-dirty)))
 
         (:title
@@ -298,7 +377,12 @@ Does nothing when WIN is NIL."
 
         (:closed
          (format t "~&; Rhizome: window closed~%")
+         (focus-log "window-close" :window (focus-log-window win))
          (run-hook :window-closed win)
+         ;; A raw window takes its raw keymap with it
+         (when (window-raw-state win)
+           (setf (window-raw-state win) nil)
+           (mark-key-grabs-dirty))
          ;; Remember the placement (identifier windows) before we forget
          (handler-case (remember-window-state win)
            (error () nil))
@@ -331,9 +415,7 @@ Does nothing when WIN is NIL."
          (unmaximize-window win))
 
         (:minimize-requested
-         (setf (window-hidden-p win) t)
-         (setf (window-minimized-p win) t)
-         (request-manage-dirty))
+         (minimize-window win))
 
         (:capture-sessions
          ;; v5: how many active screen captures (screencasts, portals)
@@ -361,10 +443,15 @@ Does nothing when WIN is NIL."
                        e)))))
 
         (:unreliable-pid
-         ;; v2: the creating process's PID — racy (PID reuse), kept
-         ;; only for potential future rule/debug matching.
+         ;; v2: the creating process's PID, racy (PID reuse). A
+         ;; window from a program launch-into-frame started takes its
+         ;; target here, before any manage pass places it.
          (destructuring-bind (pid) args
-           (setf (window-unreliable-pid win) pid)))
+           (setf (window-unreliable-pid win) pid)
+           (handler-case (launch-claim-match win)
+             (error (e)
+               (format t "~&; Rhizome: launch claim match failed: ~A~%"
+                       e)))))
 
         (:pointer-move-requested
          (destructuring-bind (seat-proxy) args
@@ -414,34 +501,96 @@ and switch-workspace (a keybinding path) is always outside one.")
 (defun queue-focus-request (win seat)
   "Queue a focus request for WIN on SEAT for the next manage sequence.
 One request per seat: the newest replaces any queued for SEAT. A NIL
-WIN queues a focus clear."
+WIN queues a focus clear. A request queued while the prefix capture
+holds the keyboard writes a [focus] line."
   (setf *pending-focus-requests*
         (remove seat *pending-focus-requests* :key #'cdr :test #'eq))
-  (push (cons win seat) *pending-focus-requests*))
+  (push (cons win seat) *pending-focus-requests*)
+  (when (and (boundp '*prefix-mode-active*)
+             (symbol-value '*prefix-mode-active*))
+    (focus-log "queued-during-capture"
+               :seat (focus-log-seat seat)
+               :to (focus-log-window win))))
 
 (defvar *workspace-last-focus* (make-hash-table :test 'equal)
   "The window last given keyboard focus on each workspace, keyed
 (OUTPUT . WORKSPACE). Entries may name a window since closed or moved;
 readers check that it still lives there.")
 
-(defun focus-window (win seat)
+(defvar *raised-window* (find-if #'window-focused-p (all-windows))
+  "The window most recently raised, or NIL. focus-window raises the
+window it focuses unless RAISE is NIL; float-render-decisions stacks
+this window above the other floats.")
+
+(defvar *selected-output* nil
+  "Output holding keyboard focus: the output of the window or frame
+focus last moved to, by any means, or NIL before focus first lands.
+current-output reads it when no window has focus, and falls back to
+the pointer's output when it is NIL or holds an output since removed.")
+
+(defun note-keyboard-output (output)
+  "Record OUTPUT as the output holding keyboard focus. NIL is ignored.
+Returns OUTPUT."
+  (when output
+    (setf *selected-output* output))
+  output)
+
+(defun focused-raw-state ()
+  "The raw state of the window that has keyboard focus: NIL, :raw or
+:suspended. NIL when no window has focus."
+  (let ((win (find-if #'window-focused-p (all-windows))))
+    (and win (window-raw-state win))))
+
+(defun focus-window (win seat &key (raise t))
   "Give keyboard focus to WIN on SEAT. The river request is queued
 and flushed during the next manage sequence (flush-focus-requests
 in the manage pass); the internal slots update immediately so
 borders/bars react at once. WIN becomes its workspace's entry in
-*workspace-last-focus*."
+*workspace-last-focus*, and its output the output holding keyboard
+focus (note-keyboard-output). With RAISE (the default) WIN also becomes
+*raised-window*, the float stacked on top; pointer focus passes NIL.
+A change of focused raw state marks the key grabs dirty. A change of
+SEAT's focused window writes a [focus] line naming *focus-cause*."
   (when (and (window-proxy win) (seat-proxy seat))
-    ;; Clear focus on all other windows
-    (dolist (w (all-windows))
-      (unless (eq w win)
-        (setf (window-focused-p w) nil)))
-    (queue-focus-request win seat)
-    (setf (window-focused-p win) t
-          (seat-focused-window seat) win
-          (gethash (cons (window-output win) (window-workspace win))
-                   *workspace-last-focus*)
-          win)
+    (unless (eq win (seat-focused-window seat))
+      (let ((output (window-output win)))
+        (focus-log "focus"
+                   :seat (focus-log-seat seat)
+                   :from (focus-log-window (seat-focused-window seat))
+                   :to (focus-log-window win)
+                   :cause *focus-cause*
+                   :output (or (and output (output-wl-output-name output)) "-")
+                   :workspace (or (window-workspace win) "-"))))
+    (let ((raw-before (focused-raw-state)))
+      ;; Clear focus on all other windows
+      (dolist (w (all-windows))
+        (unless (eq w win)
+          (setf (window-focused-p w) nil)))
+      (queue-focus-request win seat)
+      (setf (window-focused-p win) t
+            (seat-focused-window seat) win
+            (gethash (cons (window-output win) (window-workspace win))
+                     *workspace-last-focus*)
+            win)
+      (note-keyboard-output (window-output win))
+      (unless (eq raw-before (window-raw-state win))
+        (mark-key-grabs-dirty)))
+    (when raise
+      (setf *raised-window* win))
     (run-hook :focus-changed win)))
+
+(defun queue-clear-focus (seat)
+  "Take keyboard focus away from every window on SEAT. Like
+focus-window, the river request (clear_focus) is queued for the
+next manage sequence; the internal slots update at once. Leaving a
+raw window marks the key grabs dirty."
+  (when (seat-proxy seat)
+    (when (focused-raw-state)
+      (mark-key-grabs-dirty))
+    (dolist (w (all-windows))
+      (setf (window-focused-p w) nil))
+    (queue-focus-request nil seat)
+    (setf (seat-focused-window seat) nil)))
 
 (defvar *pending-pointer-warps* nil
   "Queued pointer warps ((:warp X Y)), flushed in the manage pass —
@@ -450,16 +599,35 @@ pointer_warp modifies window management state, sequence-only.")
 (defun flush-focus-requests ()
   "Send queued focus requests and pointer warps (manage-sequence
 context: called from the manage pass). Dead windows are dropped.
-A queued NIL window sends clear_focus for its seat."
+A queued NIL window sends clear_focus for its seat.
+Each request sent or dropped writes a [focus] line; a focus_window for
+the window last sent on that seat is flagged REPEAT, since river
+ignores a focus_window for the window it already focuses."
   (dolist (r (nreverse *pending-focus-requests*))
     (let ((win (car r)) (seat (cdr r)))
       (cond ((null win)
              (when (seat-proxy seat)
-               (rwm:river-seat-v1.clear-focus (seat-proxy seat))))
+               (rwm:river-seat-v1.clear-focus (seat-proxy seat))
+               (setf (seat-focus-sent seat) nil)
+               (focus-log "flush"
+                          :request "clear_focus"
+                          :seat (focus-log-seat seat))))
             ((and (gethash (window-proxy win) *windows*)
                   (seat-proxy seat))
-             (rwm:river-seat-v1.focus-window (seat-proxy seat)
-                                             (window-proxy win))))))
+             (let ((repeat (eq win (seat-focus-sent seat))))
+               (rwm:river-seat-v1.focus-window (seat-proxy seat)
+                                               (window-proxy win))
+               (setf (seat-focus-sent seat) win)
+               (apply #'focus-log "flush"
+                      :request "focus_window"
+                      :seat (focus-log-seat seat)
+                      :to (focus-log-window win)
+                      (and repeat '(:flag "REPEAT")))))
+            (t
+             (focus-log "flush-dropped"
+                        :seat (focus-log-seat seat)
+                        :to (focus-log-window win)
+                        :reason "gone")))))
   (setf *pending-focus-requests* nil)
   ;; Queued window closes (MOD+Q): close is manage-state too
   (dolist (win (nreverse *pending-close-requests*))
@@ -471,8 +639,11 @@ A queued NIL window sends clear_focus for its seat."
     (when (eq (first w) :warp)
       (dolist (seat (all-seats))
         (handler-case
-            (rwm:river-seat-v1.pointer-warp (seat-proxy seat)
-                                           (second w) (third w))
+            (progn
+              (rwm:river-seat-v1.pointer-warp (seat-proxy seat)
+                                             (second w) (third w))
+              ;; Mouse focus ignores the enter and motion it causes
+              (note-pointer-warp seat (second w) (third w)))
           (error ()
             ;; Pre-v3 river or transient seat state: no warp, no crash
             nil)))))
@@ -534,7 +705,8 @@ its focus when there is none or the move does not take, then unmark
 WIN as focused. Request a manage sequence when any seat moved. Return
 the successor or NIL. Call while WIN is still registered."
   (let ((successor (close-successor win))
-        (moved nil))
+        (moved nil)
+        (*focus-cause* :close))
     (dolist (seat (all-seats))
       (when (eq (seat-focused-window seat) win)
         (setf moved t)
@@ -547,6 +719,25 @@ the successor or NIL. Call while WIN is still registered."
     (when moved
       (request-manage-dirty))
     successor))
+
+(defun minimize-window (win)
+  "Minimize WIN: every seat focused on it moves to its close-successor,
+or has its focus cleared when there is none (refocus-after-close).
+Runs the :window-minimized hook. The next render pass sends river's
+hide."
+  (refocus-after-close win)
+  (setf (window-minimized-p win) t)
+  (request-manage-dirty)
+  (run-hook :window-minimized win))
+
+(defun restore-window (win)
+  "Restore WIN when it is minimized and run the :window-restored hook;
+do nothing when it is not. Every path that un-minimizes a window
+calls this. The next render pass sends river's show."
+  (when (window-minimized-p win)
+    (setf (window-minimized-p win) nil)
+    (request-manage-dirty)
+    (run-hook :window-restored win)))
 
 (defun reassert-seat-focus ()
   "Queue each seat's live focused window again for the next manage
@@ -561,6 +752,9 @@ while one holds the keyboard."
         (when (and win
                    (seat-proxy seat)
                    (gethash (window-proxy win) *windows*))
+          (focus-log "reassert"
+                     :seat (focus-log-seat seat)
+                     :window (focus-log-window win))
           (queue-focus-request win seat)
           (incf queued))))
     (when (plusp queued)
@@ -580,6 +774,53 @@ sequence (flush-close-requests)."
     (unless (member win *pending-close-requests* :test #'eq)
       (push win *pending-close-requests*))
     t))
+
+(defparameter *kill-client-signals* '((:term . 15) (:kill . 9))
+  "Signals kill-client sends, as (keyword . Linux signal number).")
+
+(defun send-process-signal (pid signo)
+  "Send signal number SIGNO to process PID with kill(2). Return 0 on
+success and -1 on failure."
+  (cffi:foreign-funcall "kill" :int pid :int signo :int))
+
+(defun kill-client-refusal (pid signal)
+  "The reason kill-client refuses to send SIGNAL to PID, or NIL."
+  (cond ((not (assoc signal *kill-client-signals*))
+         (format nil "unknown signal ~S" signal))
+        ((not (integerp pid)) "the window has no process id")
+        ((<= pid 1) (format nil "process id ~D is not a client" pid))
+        ((= pid (cffi:foreign-funcall "getpid" :int))
+         (format nil "process id ~D is the window manager" pid))
+        ((= pid (cffi:foreign-funcall "getppid" :int))
+         (format nil "process id ~D is the compositor" pid))
+        ((not (probe-file (format nil "/proc/~D/" pid)))
+         (format nil "no process ~D" pid))))
+
+(defun kill-client (win &key (signal :term))
+  "Send SIGNAL, :term (the default) or :kill, to the process that owns
+WIN, and return T.
+The process id comes from river's unreliable_pid event: it may be stale,
+and the number may since belong to another process. Killing the process
+ends every window it owns.
+Send nothing, log a line, show a message, and return NIL when:
+  - the id is unknown, or 1 or lower;
+  - the id is the window manager's own or its parent's (river);
+  - /proc has no entry for the id;
+  - SIGNAL is neither :term nor :kill."
+  (let* ((pid (and win (window-unreliable-pid win)))
+         (refusal (kill-client-refusal pid signal)))
+    (cond (refusal
+           (format t "~&; Rhizome: kill refused: ~A~%" refusal)
+           (message "kill refused: ~A" refusal)
+           nil)
+          ((zerop (send-process-signal
+                   pid (cdr (assoc signal *kill-client-signals*))))
+           (format t "~&; Rhizome: sent ~A to process ~D~%" signal pid)
+           t)
+          (t
+           (format t "~&; Rhizome: kill of process ~D failed~%" pid)
+           (message "kill of process ~D failed" pid)
+           nil))))
 
 (defun decoration-mode ()
   "The configured (:windows :decorations) mode: :server (the default)
@@ -643,6 +884,26 @@ Requires that the window's node has been created."
 pre-multiplied values (see BORDER-RGBA32), not bytes."
   (rwm:river-window-v1.set-borders (window-proxy win) edges width r g b a))
 
+(defun window-raw-border-p (win)
+  "True when WIN is drawn with the raw border: its raw state is :raw."
+  (eq (window-raw-state win) :raw))
+
+(defun window-border-width (win)
+  "WIN's border width in pixels: the :window-raw width while WIN is
+raw, else the focused or unfocused width from BORDER-WIDTH."
+  (if (window-raw-border-p win)
+      (state-cue :window-raw :width)
+      (border-width (window-focused-p win))))
+
+(defun window-border-rgba32 (win)
+  "WIN's border colour as the four 32-bit set_borders values (values r
+g b a): the :border-raw element while WIN is raw, else the focused or
+unfocused border colour."
+  (if (window-raw-border-p win)
+      (multiple-value-bind (r g b) (theme-rgb :border-raw)
+        (border-rgba32 r g b))
+      (theme-border-rgba32 (window-focused-p win))))
+
 (defun set-window-clip-box (win x y width height)
   "Clip WIN (content + borders + decorations) to a box in
 WINDOW-LOCAL coordinates, during a render sequence
@@ -655,14 +916,18 @@ clip is ignored while the window is fullscreen."
                                        x y width height)))
 
 (defun show-window (win)
-  "Show WIN (un-hide it) during a render sequence."
+  "Show WIN (un-hide it) during a render sequence. Callers send the
+request only on a transition, so the [focus] line it writes is one per change."
   (rwm:river-window-v1.show (window-proxy win))
-  (setf (window-hidden-p win) nil))
+  (setf (window-hidden-p win) nil)
+  (focus-log "window-show" :window (focus-log-window win)))
 
 (defun hide-window (win)
-  "Hide WIN during a render sequence."
+  "Hide WIN during a render sequence. Callers send the request only on
+a transition, so the [focus] line it writes is one per change."
   (rwm:river-window-v1.hide (window-proxy win))
-  (setf (window-hidden-p win) t))
+  (setf (window-hidden-p win) t)
+  (focus-log "window-hide" :window (focus-log-window win)))
 
 (defun make-window-node (win)
   "Create the render list node for WIN. Must be called once per window."

@@ -1,8 +1,9 @@
 ;;; Rhizome configuration
 ;;;
 ;;; Configuration is a nested plist stored in *config*. Defaults are
-;;; defined by DEFAULT-CONFIG; user overrides live in
-;;; ~/.config/rhizome/config.lisp, which typically contains calls to
+;;; defined by DEFAULT-CONFIG; user overrides live in config.lisp in
+;;; the config directory ($XDG_CONFIG_HOME/rhizome/, by default
+;;; ~/.config/rhizome/), which typically contains calls to
 ;;; (rhizome:configure '(...)). Configuration can be changed live from
 ;;; the REPL - the bar and other consumers pick changes up immediately.
 
@@ -11,26 +12,42 @@
 ;;; --- Config data structure helpers ---
 
 (defun config-plist-p (list)
-  "Whether LIST should be merged recursively as a config plist.
-Config plists have keywords at even positions and non-keyword values
-at odd positions. Module lists like (:layout :windows) have keywords in
-value position and are therefore replaced wholesale on override."
+  "True when LIST is a non-empty property list: even length, with a
+keyword at every key position. Values may be anything, keywords
+included."
   (and (listp list)
        (plusp (length list))
        (evenp (length list))
-       (every #'keywordp (loop for x on list by #'cddr collect (first x)))
-       (notany #'keywordp (loop for x on (rest list) by #'cddr collect (first x)))))
+       (every #'keywordp (loop for x on list by #'cddr collect (first x)))))
 
-(defun merge-plist (base override)
-  "Recursively merge OVERRIDE into BASE, returning a new plist.
-Plist values merge recursively; everything else is replaced."
+(defun keyword-list-p (list)
+  "True when every element of LIST is a keyword."
+  (every #'keywordp list))
+
+(defun merge-plist (base override &key (groups-p t))
+  "Merge OVERRIDE into BASE key by key and return a new plist. BASE is
+not modified.
+
+A value present on both sides merges recursively when both are
+config plists (CONFIG-PLIST-P) and either
+  - GROUPS-P is true: the values are groups, as at the top level of
+    *CONFIG*, so a group merges whatever its values are; or
+  - either side holds a value that is not a keyword.
+Otherwise the OVERRIDE value replaces the BASE value. Below the top
+level, a list of bare keywords is a value, not a group: a bar module
+list such as (:layout :windows) or a preference list such as
+(:empty :focused) replaces wholesale. A list of plists, such as
+:window-rules, is never a config plist and also replaces."
   (loop with merged = (copy-list base)
         for (key value) on override by #'cddr
         do (let ((existing (getf merged key)))
              (setf (getf merged key)
                    (if (and (config-plist-p existing)
-                            (config-plist-p value))
-                       (merge-plist existing value)
+                            (config-plist-p value)
+                            (or groups-p
+                                (not (keyword-list-p existing))
+                                (not (keyword-list-p value))))
+                       (merge-plist existing value :groups-p nil)
                        value)))
         finally (return merged)))
 
@@ -89,6 +106,14 @@ Returns (values value found-p)."
               :network (:interval 10
                         :on-click "nm-connection-editor"))
     :window-rules ()
+    :dialogs (:float t
+              ;; A window whose client names a parent floats on map;
+              ;; a window rule with :float nil keeps one app's dialogs
+              ;; tiled. A dialog that opens on a hidden workspace
+              ;; shows a notice for :notify-seconds in the
+              ;; :dialog-notice theme element; C-t d
+              ;; (goto-last-dialog) goes to it.
+              :notify-seconds 10)
     :windows (:decorations :server
               ;; :server asks every client that supports it for
               ;; server-side decorations (no client titlebar; rhizome
@@ -104,6 +129,13 @@ Returns (values value found-p)."
                  :default-layout :master-stack
                  ;; the layout untouched workspaces use;
                  ;; switch-layout stores per-workspace
+                 :index-base 1
+                 ;; the number the first workspace shows as (0 or
+                 ;; 1) wherever a workspace number is shown or typed.
+                 ;; Also :count N (workspaces on a screen without
+                 ;; its own entry) and :screens (("HDMI-A-1" :count
+                 ;; 6 :names ("mail" "web"))), keyed by connector
+                 ;; name; see workspace-numbers.lisp
                  )
     :gaps (:inner 6
            ;; Pixels of breathing room around each tiled window.
@@ -115,9 +147,25 @@ Returns (values value found-p)."
              ;; user split makes and prunes a frame a new window split
              ;; open once it is empty; :never keeps every empty frame,
              ;; as StumpWM does; :always prunes every empty frame.
+             :focus-empty nil
+             ;; T lets frame focus (C-t arrows, C-t f) move into an
+             ;; empty frame: keyboard focus clears and the next new
+             ;; window opens there. NIL skips empty frames in C-t f
+             ;; and leaves keyboard focus where it is.
+             :cycle-skips-empty nil
+             ;; T makes fnext and fprev pass over empty frames and
+             ;; stop only on frames holding a window. NIL stops on
+             ;; every frame, as StumpWM does.
              )
+    :fselect (:timeout 20
+              ;; Seconds C-t f waits for a frame label before the
+              ;; labels close; nil waits until a key arrives
+              )
     :animations (:enabled t
+                 ;; length of a glide: every glide but the workspace slide
                  :duration-ms 200
+                 ;; length of the slide-in on a workspace switch
+                 :workspace-duration-ms 160
                  ;; :easing :ease-out-cubic (default) | :linear |
                  ;; :ease-in-out — window glide: workspace slide-ins,
                  ;; expose gliding into the grid, float/maximize
@@ -134,15 +182,51 @@ Returns (values value found-p)."
     ;; workspace switch (river_seat_v1.pointer_warp); set it nil if
     ;; pointer jumps bother you. xcursor theme/size default to the
     ;; XCURSOR_THEME/XCURSOR_SIZE the session exports.
-    :pointer (:warp-on-switch t)
+    ;; :focus-policy :click focuses a window when it is clicked;
+    ;; :sloppy also focuses the window the pointer moves into,
+    ;; without raising it (StumpWM's *mouse-focus-policy*).
+    :pointer (:warp-on-switch t
+              :focus-policy :click)
+    ;; With more than one output, a line along one edge of the
+    ;; current output when it carries no bar. :active-edge is :top,
+    ;; :left, :bottom or :right (anything else turns it off);
+    ;; :active-edge-width is 1 to 5 px. The line takes the
+    ;; :screen-active-edge theme element.
+    :screens (:active-edge :top
+              :active-edge-width 3)
     ;; :name selects themes/NAME.theme; :roles and :elements adjust
     ;; it (see theme.lisp)
     :theme (:name "tokyo-night"
             :font-family "monospace"
-            :font-size 14)
+            :font-size 14
+            :frame-outline-empty-width 1
+            ;; Outline width in px of a focused frame that shows no
+            ;; window; nil uses the :frame-outline-width
+            )
     :launcher (:opacity 0.9
                :icon-size 20)
-    :ipc (:enabled t)
+    :displays (:layout ()
+               ;; Output positions, applied at startup, on hotplug
+               ;; and on configure. Specs match a connector name or a
+               ;; description substring; :primary only anchors
+               ;; relative placement (river has no primary output):
+               ;; (("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t))
+               ;; (("HDMI-A-1" :position (0 0)) ("DVI-D-1" :position (1920 0)))
+               ;; Per head, also :mode "1920x1200@60" and :scale 1.5.
+               )
+    :notifications (:enabled t
+                    ;; The bar serves org.freedesktop.Notifications
+                    ;; unless another process owns the name.
+                    :timeout-seconds 5
+                    ;; Seconds a notification that asks for the
+                    ;; server's default stays; nil keeps it until it
+                    ;; is dismissed
+                    )
+    :ipc (:enabled t
+          ;; :client-idle-seconds drops a client that neither sends
+          ;; nor reads for that long; unset uses
+          ;; *ipc-client-idle-seconds* (5)
+          )
     ;; Slynk REPL server on 127.0.0.1 (M-x sly-connect). A :swank
     ;; group in user config is still read when :slynk is left at
     ;; these defaults; see REPL-SERVER-SETTINGS.
@@ -215,7 +299,9 @@ A theme name given as (:theme \"NAME\") sets (:theme :name) and keeps
 the rest of the :theme group. Each deprecated colour key in PLIST
 warns once (see theme.lisp).
 
-Restarting running components (e.g. the bar) is handled automatically."
+Running components take the change without a restart: the WM redraws,
+and the bar process receives its settings and the theme through the
+WM snapshot."
   (let ((plist (normalize-theme-selection plist)))
     (when (fboundp 'warn-deprecated-colour-keys)
       (funcall (symbol-function 'warn-deprecated-colour-keys) plist))
@@ -237,7 +323,15 @@ user config would otherwise spawn bars — see *bar-process-mode*)."
     (when (fboundp 'font-apply-config)
       (funcall (symbol-function 'font-apply-config)))
     (when (fboundp 'output-apply-config)
-      (funcall (symbol-function 'output-apply-config)))))
+      (funcall (symbol-function 'output-apply-config)))
+    (when (fboundp 'display-apply-layout)
+      (handler-case (funcall (symbol-function 'display-apply-layout))
+        (error (e)
+          (format t "~&; Rhizome: display layout failed: ~A~%" e))))
+    (when (fboundp 'reconcile-workspace-counts)
+      (funcall (symbol-function 'reconcile-workspace-counts)))
+    (when (fboundp 'theme-apply-config)
+      (funcall (symbol-function 'theme-apply-config)))))
 
 (defun rhizome-home ()
   "The base directory for rhizome's per-instance state (snapshot,
@@ -260,9 +354,9 @@ of clobbering the live session's - else the user's home."
 (defvar *current-source*)
 
 (defun config-pathname ()
-  "Pathname of the user config file."
-  (merge-pathnames #P".config/rhizome/config.lisp"
-                   (user-homedir-pathname)))
+  "Pathname of the user config file, config.lisp in the config
+directory."
+  (merge-pathnames #P"config.lisp" (config-directory)))
 
 ;;; --- Modifier keys (define once, use many) ---
 ;;;
@@ -329,7 +423,11 @@ query returns the candidates unchanged."
   "Load the user's config file if it exists. The load IS the
 :config source - whatever registers inside (rules, keybindings)
 files under :config, whether from the startup load, a
-reload-config, or a direct call."
+reload-config, or a direct call. The default keymaps are built
+first, so a user binding inside a default sub-keymap, or through
+the prefix key, extends the default instead of replacing it."
+  (when (fboundp 'ensure-default-keybindings)
+    (funcall 'ensure-default-keybindings))
   (let ((*current-source* :config)
         (path (config-pathname)))
     (when (probe-file path)
@@ -345,9 +443,14 @@ again, replace the :config source's registrations (rules and
 keybindings) by re-reading the file, and re-apply. A
 binding or rule the file no longer makes is gone; everything a
 MODULE or the REPL registered survives untouched (the source
-model - see sources.lisp). The default keymaps stay in force."
+model - see sources.lisp). The default keymaps stay in force.
+Workspace counts set by add-workspace and remove-workspace return
+to the configured ones."
   (setf *config* (default-config))
   (reset-config-source)
+  ;; Counts set by add-workspace and remove-workspace end here
+  (when (fboundp 'clear-workspace-count-overrides)
+    (funcall 'clear-workspace-count-overrides))
   (when (fboundp 'clear-theme-cache)
     (funcall 'clear-theme-cache))
   (let ((*current-source* :config))

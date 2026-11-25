@@ -14,20 +14,42 @@
 SBCL      ?= sbcl
 TYPST     ?= typst
 HOME_DIR  ?= $(HOME)
-SUITES    := animations decorations surface window-rules window-rules-reload floating frame-pruning \
-             unfloat-placement \
-             placement-policy split-focus grow-frame focus-on-close \
-             focus-after-capture layer-focus workspace-focus \
-             workspace-modes theming bar-guard bar-hide session-icons quickwins \
-             groups interactivity workspace-restore workspace-switch-away \
-             command-table \
-             takeover tray-menus display-brightness prompt-free-text palette-message pull-hidden \
-             server-side-decorations client-fullscreen repl-server-config repl-server-port \
-             theme-roles \
-             keymap-layers key-sequences key-grabs key-names shm-buffers modules bar-adoption network-menu bar-reserved-per-output \
-             module-sources output-rules-by-name output-hotplug border-colours \
-             ipc-socket-path ipc-command-args example-config layout-rule-frames \
-             compositor-loss launch-directory bar-launch-core
+SUITES    := animations decorations surface window-rules window-rules-reload floating \
+             focus-on-close focus-after-capture layer-focus workspace-focus \
+             workspace-modes theming theme-roles theme-live theme-cues \
+             theme-pack theme-sites bar-guard session-icons quickwins groups \
+             interactivity workspace-restore workspace-switch-away takeover \
+             tray-menus prompt-free-text palette-message frame-pruning \
+             repl-server-config repl-server-port keymap-layers key-sequences \
+             key-grabs key-names placement-policy split-focus shm-buffers \
+             pull-hidden bar-hide \
+             server-side-decorations \
+             client-fullscreen multi-head frame-adoption \
+             bar-per-output prefix-capture-output display-layout \
+             mouse-focus config-merge border-colours \
+             display-brightness frame-outline frame-outline-gating titlebars \
+             unfloat-placement float-centring dialog-placement fselect focus-empty-frames \
+             bindings-overridable modules \
+             command-table active-screen bar-adoption \
+             ipc-command-args \
+             layout-rule-frames \
+             ipc-socket-path \
+             example-config \
+             xdg-paths workspace-numbering \
+             fullscreen-toggle \
+             network-menu bar-reserved-per-output \
+             colon-command bar-system-modules kill-client \
+             ipc-reply-printing ipc-reply-frame-tree \
+             ipc-reply-framing ipc-request-decoding ipc-slow-client \
+             ipc-client-lifecycle ipc-client-idle \
+             frame-cycling frame-cycle-skip-empty stumpwm-aliases \
+             stumpwm-group-eval-exec notifications scratchpads \
+             wallpaper coverage bar-outline bar-dot shadow \
+             grow-frame launch-directory bar-launch-core \
+             compositor-loss prompt-popup keyboard-output raw-mode \
+             idle-wait frame-pacing workspace-slide drag-cancel \
+             rule-no-focus sequence-finish focus-log \
+             module-sources output-rules-by-name output-hotplug
 
 .PHONY: all build test install docs clean help
 

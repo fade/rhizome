@@ -46,6 +46,10 @@ Gates versioned requests (exit_session needs >= 4).")
 (defvar *wm-snapshot* '(:layout nil :windows 0 :focused nil)
   "Cached WM state for the bar thread, refreshed by update-wm-snapshot.")
 
+(defvar *bar-echo* nil
+  "Text the bar shows in place of its centre segment, or NIL. Carried
+to the bar process as the snapshot's :echo.")
+
 (defvar *wm-process-mode* nil
   "T only in the window manager process (set by run). Guards bar
 process management: a test process loading rhizome and calling
@@ -55,9 +59,9 @@ killing the user's live bar on every test run. Only the WM process
 may start, stop, or reap bars.")
 
 (defun snapshot-pathname ()
-  "Pathname of the WM snapshot file read by the bar process."
-  (merge-pathnames #P".cache/rhizome/snapshot.sexp"
-                   (rhizome-home)))
+  "Pathname of the WM snapshot file read by the bar process, in the
+cache directory."
+  (merge-pathnames #P"snapshot.sexp" (cache-directory)))
 
 (defun bar-write-snapshot (snapshot)
   "Persist the WM snapshot for the bar process (atomic write).
@@ -68,8 +72,8 @@ bar read the empty fallback, re-rendered, and each bar commit
 opened a new river sequence: a render->snapshot->bar->render
 feedback storm)."
   (handler-case
-      (let ((tmp (merge-pathnames #P".cache/rhizome/snapshot.sexp.tmp"
-                                  (rhizome-home))))
+      (let ((tmp (merge-pathnames #P"snapshot.sexp.tmp"
+                                  (snapshot-pathname))))
         (ensure-directories-exist tmp)
         (with-open-file (s tmp :direction :output
                            :if-exists :supersede)
@@ -89,34 +93,127 @@ feedback storm)."
 sequence. Focus is applied once per new window, not on every manage
 cycle (which would fight the user for focus).")
 
+(defvar *arrival-output* nil
+  "The output new windows open on, bound for the duration of one
+manage pass so every output's pass uses the same one. NIL outside a
+pass, where find-output-for-window calls current-output instead.")
+
+(defun output-snapshot (output current primary)
+  "The bar's view of OUTPUT as a plist.
+:wl-output is the wl_output global name the bar matches its heads by.
+:workspace, :layout, :windows and :occupied describe what OUTPUT shows.
+:current is true when OUTPUT is CURRENT.
+:bar is true when OUTPUT carries a bar.
+:primary is true when OUTPUT is PRIMARY, the bar holding the tray.
+:connector is OUTPUT's connector name, or NIL while unknown.
+:index-base is the display base (see WORKSPACE-INDEX-BASE).
+:workspace-count is OUTPUT's number of workspaces.
+:labels holds one label per workspace: its name, else its display
+number."
+  (let ((workspace (current-workspace output))
+        (count (workspace-count output))
+        (occupied nil))
+    (dolist (win (windows-on-output output))
+      (let ((ws (window-workspace win)))
+        (when (and ws (not (window-minimized-p win)))
+          (pushnew ws occupied))))
+    (list :wl-output (output-wl-output-name output)
+          :x (output-x output)
+          :workspace workspace
+          :layout (output-current-layout output)
+          :windows (length (windows-on-workspace output workspace))
+          :occupied (sort occupied #'<)
+          :current (eq output current)
+          :bar (bar-output-selected-p output)
+          :primary (eq output primary)
+          :connector (output-connector-name output)
+          :index-base (workspace-index-base)
+          :workspace-count count
+          :labels (loop for ws from 1 to count
+                        collect (workspace-label output ws)))))
+
+(defvar *pushed-settings-memo* nil
+  "(CONFIG THEME SETTINGS) from the last BAR-PUSHED-SETTINGS call. The
+snapshot is rebuilt on every render pass; *CONFIG* and the active
+theme are replaced, never mutated, so EQ tells when to rebuild.")
+
+(defun bar-pushed-settings ()
+  "The settings the bar process takes from the WM snapshot: the :bar,
+:modules, and :theme config groups, and under :theme-table the active
+theme, so the bar draws what the WM selected without reading the config
+file or a theme file. NIL, with one log line, when a value cannot be
+printed readably: the bar then keeps the settings it has, and the rest
+of the snapshot stays readable."
+  (let ((config *config*)
+        (theme (active-theme)))
+    (destructuring-bind (&optional memo-config memo-theme memo-settings)
+        *pushed-settings-memo*
+      (if (and (eq config memo-config) (eq theme memo-theme))
+          memo-settings
+          (let* ((settings (list :bar (config-get '(:bar) :config config)
+                                 :modules (config-get '(:modules)
+                                                      :config config)
+                                 :theme (config-get '(:theme) :config config)
+                                 :theme-table theme))
+                 (printable
+                   (handler-case
+                       (with-standard-io-syntax
+                         ;; the printed length is used, so the
+                         ;; compiler cannot drop the print as unused
+                         (let ((*print-readably* t))
+                           (plusp (length (prin1-to-string settings)))))
+                     (error () nil))))
+            (unless printable
+              (format t "~&; Rhizome: bar settings hold a value that ~
+                         cannot be printed readably; the bar keeps its ~
+                         current settings~%"))
+            (let ((pushed (and printable settings)))
+              (setf *pushed-settings-memo* (list config theme pushed))
+              pushed))))))
+
+(defun wm-snapshot-plist ()
+  "The WM state the bar process reads. :outputs holds one
+OUTPUT-SNAPSHOT per output, left to right. The top-level :layout,
+:workspace and :windows mirror the current output's entry; :occupied
+spans every output. :raw is true while the focused window is in raw
+mode. :settings holds the bar's configuration and theme
+(see BAR-PUSHED-SETTINGS)."
+  (let* ((current (current-output))
+         (primary (bar-primary-output))
+         (outputs (mapcar (lambda (out) (output-snapshot out current primary))
+                          (all-outputs-sorted)))
+         (here (find-if (lambda (entry) (getf entry :current)) outputs)))
+    (list :layout (getf here :layout)
+          :windows (getf here :windows 0)
+          :workspace (getf here :workspace)
+          :workspace-count (getf here :workspace-count *workspace-count*)
+          :bar-hidden (not (config-getf '(:bar) :enabled :default t))
+          :echo *bar-echo*
+          :occupied (let ((occ nil))
+                      (dolist (win (all-windows))
+                        (let ((ws (window-workspace win)))
+                          (when (and ws (not (window-minimized-p win)))
+                            (pushnew ws occ))))
+                      (sort occ #'<))
+          :outputs outputs
+          :focused (let ((focused (find-if #'window-focused-p (all-windows))))
+                     (when focused (window-title focused)))
+          :raw (eq (focused-raw-state) :raw)
+          :recording (or (some (lambda (win)
+                                 (plusp (window-capture-sessions win)))
+                               (all-windows))
+                         (some (lambda (out)
+                                 (plusp (output-capture-sessions out)))
+                               (all-outputs)))
+          :settings (bar-pushed-settings))))
+
 (defun update-wm-snapshot ()
-  "Refresh the snapshot read by the bar thread. Called from the WM
+  "Refresh the snapshot read by the bar process. Called from the WM
 thread during manage and render sequences. Writes only when the
-snapshot actually changed: rewriting the file on every render pass
-kept the bar re-reading and re-committing its surface, which river
-answered with another sequence — a self-sustaining churn."
-  (let ((snapshot
-          (list :layout (let ((outs (all-outputs)))
-                          (when outs (output-current-layout (first outs))))
-                :windows (hash-table-count *windows*)
-                :workspace (let ((outs (all-outputs)))
-                             (when outs (current-workspace (first outs))))
-                :workspace-count *workspace-count*
-                :bar-hidden (not (config-getf '(:bar) :enabled :default t))
-                :occupied (let ((occ nil))
-                            (dolist (win (all-windows))
-                              (let ((ws (window-workspace win)))
-                                (when (and ws (not (window-minimized-p win)))
-                                  (pushnew ws occ))))
-                            (sort occ #'<))
-                :focused (let ((focused (find-if #'window-focused-p (all-windows))))
-                           (when focused (window-title focused)))
-                :recording (or (some (lambda (win)
-                                       (plusp (window-capture-sessions win)))
-                                     (all-windows))
-                               (some (lambda (out)
-                                       (plusp (output-capture-sessions out)))
-                                     (all-outputs))))))
+snapshot changed: a rewrite on every render pass makes the bar
+re-commit its surfaces, and river answers each commit with another
+sequence. See WM-SNAPSHOT-PLIST for the contents."
+  (let ((snapshot (wm-snapshot-plist)))
     (unless (equal snapshot *wm-snapshot*)
       (setf *wm-snapshot* snapshot)
       (bar-write-snapshot snapshot))))
@@ -210,6 +307,76 @@ synchronous stdout writes at 60fps are real CPU and I/O. Turn on
 with (:debug (:events t)) when diagnosing."
   (config-getf '(:debug) :events :default nil))
 
+;;; --- Focus log --
+;;;
+;;; One stamped [focus] line per event, including each keyboard focus
+;;; change, focus request sent, layer shell focus event, WM keyboard
+;;; enter or leave, pointer enter or leave, and window map, close,
+;;; hide, show, or fullscreen change. Never per frame or per manage
+;;; pass. On by default; (:debug (:focus nil)) turns it off.
+
+(defvar *focus-cause* :unspecified
+  "Why the focus change in progress happens: :key, :pointer, :map,
+:reassert, :workspace-switch, :close, :command, or
+:unspecified. Bound by the code that moves keyboard focus and reported
+in [focus] lines.")
+
+(defun focus-log-p ()
+  "True when [focus] lines are written: (:debug (:focus nil)) turns
+them off; they are on by default."
+  (config-getf '(:debug) :focus :default t))
+
+(defun focus-log-timestamp ()
+  "Return the current UTC time as an ISO-8601 string with milliseconds,
+such as 2026-11-22T23:35:01.123Z."
+  (multiple-value-bind (seconds microseconds) (sb-ext:get-time-of-day)
+    (multiple-value-bind (s m h day month year)
+        (decode-universal-time
+         (+ seconds (encode-universal-time 0 0 0 1 1 1970 0)) 0)
+      (format nil "~4,'0D-~2,'0D-~2,'0DT~2,'0D:~2,'0D:~2,'0D.~3,'0DZ"
+              year month day h m s (floor microseconds 1000)))))
+
+(defun focus-log-proxy-id (proxy)
+  "Return PROXY's Wayland object id, - when it has none, or PROXY
+itself when it is not a wl-proxy."
+  (if (typep proxy 'wl:wl-proxy)
+      (handler-case (wl:wl-proxy-id proxy)
+        (unbound-slot () "-"))
+      proxy))
+
+(defun focus-log-window (win)
+  "Return WIN as a [focus] value, ID:APP-ID:\"TITLE\", or none for NIL.
+A missing app-id prints as -; a title over 40 characters is cut."
+  (if (null win)
+      "none"
+      (let ((title (or (window-title win) "")))
+        (format nil "~(~A~):~A:~S"
+                (focus-log-proxy-id (window-proxy win))
+                (or (window-app-id win) "-")
+                (if (> (length title) 40)
+                    (concatenate 'string (subseq title 0 40) "...")
+                    title)))))
+
+(defun focus-log-seat (seat)
+  "Return SEAT as a [focus] value: its wl_seat global name, else -."
+  (or (and seat (seat-wl-seat-name seat)) "-"))
+
+(defun focus-log (event &rest fields)
+  "Write one [focus] line: the stamp, EVENT, then FIELDS, a plist
+written as key=value with symbol values in lower case. A :flag field
+writes its value alone. Write nothing when focus-log-p is false."
+  (when (focus-log-p)
+    (format t "~&; Rhizome [focus] ~A ~A~{~A~}~%"
+            (focus-log-timestamp)
+            event
+            (loop for (key value) on fields by #'cddr
+                  for text = (if (symbolp value)
+                                 (string-downcase (symbol-name value))
+                                 value)
+                  collect (if (eq key :flag)
+                              (format nil " ~A" text)
+                              (format nil " ~(~A~)=~A" key text))))))
+
 (defun handle-wm-event (event-name &rest args)
   "Dispatch river_window_manager_v1 events."
   (when (debug-events-p)
@@ -262,6 +429,17 @@ with (:debug (:events t)) when diagnosing."
 
 ;;; --- Manage sequence --
 
+(defmacro with-sequence-step ((sequence step) &body body)
+  "Run BODY as STEP of a manage or render SEQUENCE. On an error, log
+SEQUENCE, STEP, and the condition, and return NIL. River waits for
+manage_finish / render_finish with no timeout and processes no input
+until it arrives, so a step that signals an error must not leave the
+pass before the finish request."
+  `(handler-case (progn ,@body)
+     (error (e)
+       (format t "~&; Rhizome: error in ~A step ~A: ~A~%" ,sequence ,step e)
+       nil)))
+
 (defun handle-manage-start ()
   "Begin a manage sequence. Process all pending state changes and send
 window management decisions to the compositor."
@@ -272,7 +450,8 @@ window management decisions to the compositor."
   (on-manage-sequence)
 
   ;; Refresh the WM snapshot for the bar
-  (update-wm-snapshot)
+  (with-sequence-step ("manage" "update-wm-snapshot")
+    (update-wm-snapshot))
 
   ;; Finish the manage sequence
   (rwm:river-window-manager-v1.manage-finish *wm-proxy*)
@@ -287,62 +466,91 @@ window management decisions to the compositor."
 
 (defun on-manage-sequence ()
   "Hook called during a manage sequence. The tiling engine and command
-handlers should make window management requests here."
+handlers should make window management requests here. Each step runs
+under WITH-SEQUENCE-STEP: a step that signals an error is logged and
+the remaining steps still run."
   (when (debug-events-p)
     (format t "~&; Rhizome [debug]: on-manage-sequence - ~D outputs, ~D windows~%"
             (hash-table-count *outputs*) (hash-table-count *windows*)))
 
   ;; Sync key grabs with the keymaps (builds the defaults once; never
   ;; writes user bindings)
-  (install-keybindings-if-needed)
+  (with-sequence-step ("manage" "install-keybindings-if-needed")
+    (install-keybindings-if-needed))
 
   ;; Enable the Alt+drag pointer bindings (defined in seat.lisp,
   ;; which loads later — same forward reference as keybindings)
-  (enable-pointer-bindings-if-needed)
+  (with-sequence-step ("manage" "enable-pointer-bindings-if-needed")
+    (enable-pointer-bindings-if-needed))
+
+  ;; Mouse focus policy: under :sloppy the window the pointer moved
+  ;; into takes focus (seat.lisp)
+  (with-sequence-step ("manage" "pointer-focus-manage-pass")
+    (pointer-focus-manage-pass))
 
   ;; Focus requests queued by keybindings/interactions: focus_window
   ;; is manage-state, only legal inside a sequence
-  (flush-focus-requests)
+  (with-sequence-step ("manage" "flush-focus-requests")
+    (flush-focus-requests))
 
   ;; use_ssd / use_csd answer decoration hints: manage-state too
-  (sync-window-decorations)
+  (with-sequence-step ("manage" "sync-window-decorations")
+    (sync-window-decorations))
 
-  (maphash (lambda (output-proxy output)
-             (declare (ignore output-proxy))
-             (when (debug-events-p)
-               (format t "~&; Rhizome [debug]: output ~A dims ~Ax~A~%"
-                       output (output-width output) (output-height output)))
-             (apply-layout-for-output output))
-           *outputs*)
+  ;; Windows whose remembered output awaited a connector name move
+  ;; now, before this pass adopts them (workspaces.lisp)
+  (with-sequence-step ("manage" "resolve-pending-window-outputs")
+    (resolve-pending-window-outputs))
+
+  ;; New windows open on the current output; bind it once so every
+  ;; per-output pass uses the same output while focus moves. NIL on
+  ;; an error falls back to the live current output per window.
+  (let ((*arrival-output* (with-sequence-step ("manage" "current-output")
+                            (current-output))))
+    (maphash (lambda (output-proxy output)
+               (declare (ignore output-proxy))
+               (with-sequence-step ("manage" "apply-layout-for-output")
+                 (when (debug-events-p)
+                   (format t "~&; Rhizome [debug]: output ~A dims ~Ax~A~%"
+                           output (output-width output) (output-height output)))
+                 (apply-layout-for-output output)))
+             *outputs*))
 
   ;; Advance interactive float move/resize operations (op-start,
   ;; op-delta application, op-end). Placeholder: redefined by
   ;; floating.lisp, which loads later.
-  (float-op-manage-pass)
+  (with-sequence-step ("manage" "float-op-manage-pass")
+    (float-op-manage-pass))
 
   ;; Flush pending fullscreen requests from the WM and from clients
   ;; (river_window_v1.fullscreen is a manage-sequence request)
-  (flush-fullscreen-requests)
+  (with-sequence-step ("manage" "flush-fullscreen-requests")
+    (flush-fullscreen-requests))
 
   ;; Auto-focus: focus a newly registered window once (not every
   ;; manage cycle), and only if it lives on the current workspace
-  (let ((win *pending-autofocus*))
-    (when (and win
-               (gethash (window-proxy win) *windows*)
-               (let ((out (window-output win)))
-                 (or (null out)
-                     (eql (window-workspace win) (current-workspace out)))))
-      (setf *pending-autofocus* nil)
-      (dolist (seat (all-seats))
-        (format t "~&; Rhizome [debug]: auto-focusing window ~A on seat ~A~%" win seat)
-        (focus-window win seat))))
+  (with-sequence-step ("manage" "auto-focus")
+    (let ((win *pending-autofocus*))
+      (when (and win
+                 (gethash (window-proxy win) *windows*)
+                 ;; A new float goes where it lands first
+                 (not (window-placement-pending-p win))
+                 (let ((out (window-output win)))
+                   (or (null out)
+                       (eql (window-workspace win) (current-workspace out)))))
+        (setf *pending-autofocus* nil)
+        (dolist (seat (all-seats))
+          (format t "~&; Rhizome [debug]: auto-focusing window ~A on seat ~A~%" win seat)
+          (let ((*focus-cause* :map))
+            (focus-window win seat))))))
 
   ;; Hot-swap takeover: once every remembered window has
   ;; re-registered (or enough passes passed — windows closed during
   ;; the gap never return), rebuild the frame trees and focus
-  (when (and (boundp '*takeover-state*) *takeover-state*)
-    (when (takeover-settled-p)
-      (apply-takeover-trees))))
+  (with-sequence-step ("manage" "takeover")
+    (when (and (boundp '*takeover-state*) *takeover-state*)
+      (when (takeover-settled-p)
+        (apply-takeover-trees)))))
 
 ;;; --- Render sequence --
 
@@ -355,7 +563,8 @@ z-ordering) to the compositor."
   (on-render-sequence)
 
   ;; Refresh the WM snapshot for the bar
-  (update-wm-snapshot)
+  (with-sequence-step ("render" "update-wm-snapshot")
+    (update-wm-snapshot))
 
   ;; Finish the render sequence
   (rwm:river-window-manager-v1.render-finish *wm-proxy*)
@@ -371,27 +580,72 @@ z-ordering) to the compositor."
 manage sequence. Placeholder: redefined by floating.lisp."
   nil)
 
+(defun window-placement-pending-p (win)
+  "True while WIN awaits its first placement. Placeholder: redefined
+by floating.lisp."
+  (declare (ignore win))
+  nil)
+
 (defun on-render-sequence ()
   "Hook called during a render sequence. The tiling engine should set
-window positions, borders, and z-ordering here."
+window positions, borders, and z-ordering here. Each step runs under
+WITH-SEQUENCE-STEP: a step that signals an error is logged and the
+remaining steps still run."
   (when (debug-events-p)
     (format t "~&; Rhizome [debug]: on-render-sequence - ~D outputs, ~D windows~%"
             (hash-table-count *outputs*) (hash-table-count *windows*)))
   (maphash (lambda (output-proxy output)
              (declare (ignore output-proxy))
              ;; Render-sequence requests: presentation mode (VRR)
-             (apply-presentation-mode output)
-             (render-layout-for-output output))
+             (with-sequence-step ("render" "apply-presentation-mode")
+               (apply-presentation-mode output))
+             (with-sequence-step ("render" "render-layout-for-output")
+               (render-layout-for-output output)))
            *outputs*)
   ;; Pseudo-shadows on floating windows (river_decoration_v1).
   ;; Placeholder: redefined by decorations.lisp, which loads later.
-  (decorations-render-pass))
+  (with-sequence-step ("render" "decorations-render-pass")
+    (decorations-render-pass))
+  ;; The focused-frame outline (river_shell_surface_v1).
+  ;; Placeholder: redefined by frame-outline.lisp, which loads later.
+  (with-sequence-step ("render" "frame-outline-render-pass")
+    (frame-outline-render-pass))
+  ;; Float titlebars (river_decoration_v1 above the window).
+  ;; Placeholder: redefined by titlebar.lisp, which loads later.
+  (with-sequence-step ("render" "titlebars-render-pass")
+    (titlebars-render-pass))
+  ;; fselect's frame labels (river_shell_surface_v1).
+  ;; Placeholder: redefined by fselect.lisp, which loads later.
+  (with-sequence-step ("render" "fselect-labels-render-pass")
+    (fselect-labels-render-pass))
+  ;; The active-screen edge line (river_shell_surface_v1).
+  ;; Placeholder: redefined by active-edge.lisp, which loads later.
+  (with-sequence-step ("render" "active-edge-render-pass")
+    (active-edge-render-pass)))
 
 ;;; --- Manage dirty --
 
 (defun decorations-render-pass ()
   "Decoration surfaces (placeholder: redefined by
 decorations.lisp)."
+  nil)
+
+(defun frame-outline-render-pass ()
+  "Focused-frame outline (placeholder: redefined by
+frame-outline.lisp)."
+  nil)
+
+(defun titlebars-render-pass ()
+  "Float titlebars (placeholder: redefined by titlebar.lisp)."
+  nil)
+
+(defun fselect-labels-render-pass ()
+  "fselect frame labels (placeholder: redefined by fselect.lisp)."
+  nil)
+
+(defun active-edge-render-pass ()
+  "The active-screen edge line (placeholder: redefined by
+active-edge.lisp)."
   nil)
 
 (defun request-manage-dirty ()
@@ -438,6 +692,77 @@ internals (%WL-DISPLAY-SOCKET and the wire %FD)."
                  (or (null fd) (socket-fd-at-eof-p fd))))
         (wl:wl-socket-error () t))))
 
+(defun wait-for-fd-input (fd seconds)
+  "Block until FD is readable, at end-of-file, or hung up, or until
+SECONDS pass. Return true when FD became ready, NIL on timeout. An
+invalid FD waits out the full SECONDS."
+  (and (sb-sys:wait-until-fd-usable fd :input seconds nil) t))
+
+(defun wait-for-display-input (display seconds)
+  "Block until DISPLAY's compositor socket is readable, at end-of-file,
+or hung up, or until SECONDS pass. Return true when the socket became
+ready, NIL on timeout. With no socket on DISPLAY, sleep SECONDS and
+return NIL. Callers keep SECONDS short: the main loop also drains
+queues that nothing wakes it for."
+  (let ((fd (and (typep display 'wl:wl-display)
+                 (ignore-errors
+                  (slot-value
+                   (xyz.shunter.wayflan.client::%wl-display-socket display)
+                   'xyz.shunter.wayflan.wire::%fd)))))
+    (if (integerp fd)
+        (wait-for-fd-input fd seconds)
+        (progn (sleep seconds) nil))))
+
+(defvar *dispatch-context* nil
+  "Plist for the Wayland message being dispatched: :step (:read or
+:dispatch), :object (the sender's class name), :id, :opcode, and :event
+once read. Set rather than bound, so a handler outside the dispatch
+still reads it after the stack unwinds.")
+
+(defun dispatch-message (sender opcode buffer)
+  "Read the message with OPCODE in BUFFER as an event of SENDER, then
+run SENDER's hooks on it. Record each step in *dispatch-context*."
+  (setf *dispatch-context*
+        (list :step :read
+              :object (class-name (class-of sender))
+              :id (focus-log-proxy-id sender)
+              :opcode opcode))
+  (let ((event (wl::%read-event sender opcode buffer)))
+    (setf (getf *dispatch-context* :step) :dispatch
+          (getf *dispatch-context* :event) (first event))
+    (wl::%dispatch-event sender event)))
+
+(defun dispatch-events (display)
+  "Read and dispatch DISPLAY's next event and any others already
+waiting, as wl-display-dispatch-event does, through dispatch-message.
+Return the number of events dispatched. An error ends the batch; the
+events still waiting are read on the next call."
+  (setf *dispatch-context* nil)
+  (do ((events 0 (1+ events)))
+      ((and (plusp events)
+            (not (wl:wl-display-listen display)))
+       events)
+    (xyz.shunter.wayflan.wire:with-incoming-message
+        ((wl::%wl-display-socket display) sender-id opcode buffer)
+      (setf *dispatch-context*
+            (list :step :read :object :unknown :id sender-id :opcode opcode))
+      (dispatch-message (wl::%find-proxy! display sender-id) opcode buffer))))
+
+(defun report-dispatch-error (condition)
+  "Log CONDITION, signalled by event dispatch, with the message context
+in *dispatch-context*: the step, the object class and id, the opcode,
+and the event when it was read."
+  (let ((context *dispatch-context*))
+    (if context
+        (format t "~&; Rhizome: error in event dispatch (step=~(~A~) object=~(~A~) id=~A opcode=~A~@[ event=~(~A~)~]): ~A~%"
+                (getf context :step)
+                (getf context :object)
+                (getf context :id)
+                (getf context :opcode)
+                (getf context :event)
+                condition)
+        (format t "~&; Rhizome: error in event dispatch: ~A~%" condition))))
+
 (defun run ()
   "Start the rhizome window manager. Connects to the running river compositor."
   (setf *running* t
@@ -466,7 +791,11 @@ internals (%WL-DISPLAY-SOCKET and the wire %FD)."
   ;; the supervisor below keeps the bar alive
   (setf *wm-process-mode* t)
 
-  ;; Load user configuration (~/.config/rhizome/config.lisp)
+  ;; Where every file lives, read once from the XDG variables; then
+  ;; move files left in their pre-XDG places, before anything reads them
+  (resolve-base-directories)
+  (migrate-legacy-files)
+  ;; Load user configuration (config.lisp in the config directory)
   ;; The startup load is the :config source, matching reload-config
   ;; (an unbound source files the config's rules under :repl,
   ;; duplicating them on the first reload)
@@ -580,12 +909,13 @@ internals (%WL-DISPLAY-SOCKET and the wire %FD)."
       ;; Main event loop: poll the compositor socket and drain the IPC
       ;; queue so IPC commands execute on this (main) thread
       (unwind-protect
-           (loop while *running* do
+           (loop with frame-start = nil
+                 while *running* do
              (handler-case
                  (when (wl:wl-display-listen display)
-                   (wl:wl-display-dispatch-event display))
+                   (dispatch-events display))
                (error (e)
-                 (format t "~&; Rhizome: error in event dispatch: ~A~%" e)))
+                 (report-dispatch-error e)))
              ;; River gone: stop, or the loop sleeps on a dead socket
              (when (display-connection-lost-p display)
                (format t "~&; Rhizome: compositor connection lost~%")
@@ -594,12 +924,20 @@ internals (%WL-DISPLAY-SOCKET and the wire %FD)."
              (message-drain)
              (prompt-drain)
              (prefix-drain)
-             (if (animation-drain)
-                 ;; Animating: frame-cap the loop (~60fps) so river
-                 ;; gets a smooth sequence cadence
-                 (sleep 1/60)
+             (if (and *wm-proxy* (animations-running-p))
+                 ;; Animating: start a frame at most once per
+                 ;; interval, measured from the previous frame's
+                 ;; start; until then, serve input from the socket
+                 (let* ((now (get-internal-real-time))
+                        (wait (animation-frame-wait frame-start now
+                                                    *pending-manage*)))
+                   (cond ((null wait)
+                          (setf frame-start now)
+                          (animation-drain))
+                         ((not (wl:wl-display-listen display))
+                          (wait-for-display-input display wait))))
                  (unless (wl:wl-display-listen display)
-                   (sleep 0.05))))
+                   (wait-for-display-input display 0.05))))
         (format t "~&; Rhizome: shutting down~%")
         ;; A detach hands the bar to the successor; everything else
         ;; stops it with the WM
