@@ -49,7 +49,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              compositor-loss prompt-popup keyboard-output raw-mode \
              idle-wait frame-pacing workspace-slide drag-cancel \
              rule-no-focus sequence-finish focus-log \
-             module-sources output-rules-by-name output-hotplug
+             module-sources output-rules-by-name output-hotplug \
+             float-stacking
 
 .PHONY: all build test install docs clean help
 
