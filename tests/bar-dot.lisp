@@ -77,6 +77,12 @@ LABEL, one row below the baseline."
     (loop for dy below 2
           nconc (loop for dx below 2 collect (list (+ x0 dx) (+ y0 dy))))))
 
+(defun bd-line-box-has-room-p ()
+  "True when the line box holds two clear rows below the baseline plus
+the dot. A shorter line box keeps the dot inside it at the cost of
+the gap (bar-occupied-dot-origin), so the gap check applies only here."
+  (<= (+ (font-ascent) 2 *bar-dot-size*) (font-line-height)))
+
 (font-ensure-initialized)
 
 (bd-case "dot clear of glyphs"
@@ -92,7 +98,25 @@ LABEL, one row below the baseline."
                          dot)
                (push label outside)))
     (bd-ok "every digit draws a dot" missing nil)
-    (bd-ok "two clear pixels separate the dot from every glyph pixel of 1 to 9" touching nil)
+    (if (bd-line-box-has-room-p)
+        (bd-ok "two clear pixels separate the dot from every glyph pixel of 1 to 9"
+               touching nil)
+        (progn
+          (bd-ok "a clear row separates the dot from every glyph pixel of 1 to 9"
+                 (loop for digit from 1 to 9
+                       for label = (princ-to-string digit)
+                       for glyph = (bd-lit label nil)
+                       for dot = (set-difference (bd-lit label t) glyph
+                                                 :test #'equal)
+                       unless (and dot
+                                   (> (reduce #'min dot :key #'second)
+                                      (1+ (reduce #'max glyph :key #'second))))
+                         collect label)
+                 nil)
+          (bd-ok (format nil "a line box too short for two clear rows (ascent ~D, height ~D) ends at the dot's bottom row"
+                         (font-ascent) (font-line-height))
+                 (nth-value 1 (bar-occupied-dot-origin *bd-x* *bd-y* 10))
+                 (- (+ *bd-y* (font-line-height)) *bar-dot-size*))))
     (bd-ok "every dot stays inside the line box" outside nil)))
 
 (bd-case "dot shape"
