@@ -295,7 +295,9 @@ dimensions of floats on the current workspace."
 workspace: position each at its float coordinates, border it, show it
 if hidden, and stack the floats above the tiling (focused float on
 top). Returns the floats actually rendered, so the render pass can
-exclude them from its hide logic."
+exclude them from its hide logic. TILED-WINS, the tiles rendered on
+OUTPUT, is unused: floats go above every node."
+  (declare (ignore tiled-wins))
   (let* ((workspace (current-workspace output))
          (floats (remove-if-not
                    (lambda (win)
@@ -307,8 +309,12 @@ exclude them from its hide logic."
     ;; Focused float renders last: it lands on top of the stack.
     (when focused
       (setf floats (append (remove focused floats) (list focused))))
-    (let ((below (let ((top (first (last tiled-wins))))
-                   (and top (window-node top)))))
+    ;; The first float goes to the top of the render list; each later
+    ;; one directly above the one before. The tiles carry no stacking
+    ;; order of their own, so the last tile rendered is not
+    ;; necessarily the topmost one. The overlay passes (outline, frame
+    ;; labels, active edge) run after this one and restack themselves.
+    (let ((below nil))
       (dolist (win floats)
         (float-clamp-position win)
         (make-window-node win)
@@ -324,10 +330,10 @@ exclude them from its hide logic."
         ;; state change and starts a new manage/render sequence.
         (when (window-hidden-p win)
           (show-window win))
-        ;; Stack above the previous node (or the top tiled node)
         (when (window-node win)
-          (when below
-            (place-node-above (window-node win) below))
+          (if below
+              (place-node-above (window-node win) below)
+              (place-node-top (window-node win)))
           (setf below (window-node win)))))
     floats))
 
