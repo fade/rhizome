@@ -59,7 +59,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              frame-outline-gating \
              rule-no-focus \
              sequence-finish \
-             focus-log
+             focus-log \
+             float-stacking
 
 .PHONY: all build test install docs clean help
 

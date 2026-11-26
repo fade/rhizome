@@ -8,6 +8,10 @@
 
 (in-package #:rhizome)
 
+;; Floats go to the top of river's render list: a no-op here
+(setf (symbol-function 'place-node-top)
+      (lambda (node) (declare (ignore node)) nil))
+
 (configure '(:bar (:enabled nil)))
 
 (let ((pass 0) (fail 0))

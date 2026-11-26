@@ -531,8 +531,11 @@ dimensions of floats on the current workspace."
 workspace: place new floats whose size is known (float-place-pending),
 position each at its float coordinates, border it, show it
 if hidden, and stack the floats above the tiling (the raised float,
-*raised-window*, on top while any window holds focus). Returns the floats actually rendered, so the render pass can
-exclude them from its hide logic."
+*raised-window*, on top while any window holds focus). Returns the
+floats actually rendered, so the render pass can exclude them from
+its hide logic. TILED-WINS, the tiles rendered on OUTPUT, is unused:
+floats go above every node."
+  (declare (ignore tiled-wins))
   ;; First placements may move a float to another output or workspace:
   ;; settle them before choosing what this output renders
   (float-place-pending)
@@ -548,8 +551,12 @@ exclude them from its hide logic."
     ;; The raised float renders last: it lands on top of the stack.
     (when raised
       (setf floats (append (remove raised floats) (list raised))))
-    (let ((below (let ((top (first (last tiled-wins))))
-                   (and top (window-node top)))))
+    ;; The first float goes to the top of the render list; each later
+    ;; one directly above the one before. The tiles carry no stacking
+    ;; order of their own, so the last tile rendered is not
+    ;; necessarily the topmost one. The overlay passes (outline, frame
+    ;; labels, active edge) run after this one and restack themselves.
+    (let ((below nil))
       (dolist (win floats)
         (float-clamp-position win)
         (make-window-node win)
@@ -565,10 +572,10 @@ exclude them from its hide logic."
         ;; state change and starts a new manage/render sequence.
         (when (window-hidden-p win)
           (show-window win))
-        ;; Stack above the previous node (or the top tiled node)
         (when (window-node win)
-          (when below
-            (place-node-above (window-node win) below))
+          (if below
+              (place-node-above (window-node win) below)
+              (place-node-top (window-node win)))
           (setf below (window-node win)))))
     floats))
 
