@@ -92,15 +92,15 @@ package; otherwise it is NAME ARGS..., split by parse-command-line and
 looked up with find-command.
 The result is printed with FORMAT-REPLY, so any value, and any serious
 condition from the evaluation or the command, yields a bounded string.
-A command's reply is shown on screen only when it is non-empty and the
-command showed no message of its own."
+The reply to a form or a command is shown on screen only when it is
+non-empty and the form or command showed no message of its own."
   (let ((line (string-trim " " (remove #\newline line))))
     (cond
       ((zerop (length line)) "")
       ((char= (char line 0) #\()
-       (let ((result (eval-form-reply line)))
-         (show-message result 1)
-         result))
+       (let* ((serial *message-serial*)
+              (result (eval-form-reply line)))
+         (show-command-reply result serial 1)))
       (t
        (multiple-value-bind (command args) (parse-command-line line)
          (let ((handler (find-command command)))
