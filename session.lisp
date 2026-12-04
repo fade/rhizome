@@ -27,34 +27,168 @@
         (args (config-getf '(:lock) :args :default nil)))
     (if (listp program) program (list* program args))))
 
+(defvar *lock-argument-providers* '()
+  "Functions that add arguments to the locker. Each is called with the
+locker command line (program and arguments, as from LOCK-COMMAND) and
+returns a list of argument strings to append to it, or NIL. A module
+adds its function here when it loads.")
+
+(defun swaylock-command-p (lock-command-line)
+  "True when the program of LOCK-COMMAND-LINE is swaylock, named alone
+or by path."
+  (let* ((program (princ-to-string (first lock-command-line)))
+         (name (subseq program
+                       (1+ (or (position #\/ program :from-end t) -1)))))
+    (string= name "swaylock")))
+
+(defun lock-extra-arguments (lock-command-line)
+  "The arguments the functions in *LOCK-ARGUMENT-PROVIDERS* add to
+LOCK-COMMAND-LINE, in list order. A provider that signals an error, or
+returns anything but a list of strings, adds nothing and is logged."
+  (loop for provider in *lock-argument-providers*
+        append (handler-case
+                   (let ((args (funcall provider lock-command-line)))
+                     (if (and (listp args) (every #'stringp args))
+                         (copy-list args)
+                         (progn
+                           (format t "~&; Rhizome: lock argument provider ~A returned ~S; ignored~%"
+                                   provider args)
+                           nil)))
+                 (error (e)
+                   (format t "~&; Rhizome: lock argument provider ~A failed: ~A~%"
+                           provider e)
+                   nil))))
+
+(defun shell-quote (string)
+  "STRING as one sh word: unchanged when it is not empty and holds only
+ASCII letters, digits, and the characters -_./:,=+@%; otherwise wrapped
+in single quotes, each single quote inside written as '\\''."
+  (flet ((plain-p (c)
+           (or (char<= #\a c #\z) (char<= #\A c #\Z) (char<= #\0 c #\9)
+               (find c "-_./:,=+@%"))))
+    (if (and (plusp (length string)) (every #'plain-p string))
+        string
+        (with-output-to-string (s)
+          (write-char #\' s)
+          (loop for c across string
+                do (if (char= c #\')
+                       (write-string "'\\''" s)
+                       (write-char c s)))
+          (write-char #\' s)))))
+
+(defun lock-shell-command (lock-command-line &key daemonize arguments-file)
+  "Return the sh command string that runs LOCK-COMMAND-LINE (program
+and arguments, as from LOCK-COMMAND). The configured words are joined
+with spaces as given, so a configured word may carry shell syntax.
+DAEMONIZE true appends -f to a swaylock command whose arguments carry
+neither -f nor --daemonize. The arguments LOCK-EXTRA-ARGUMENTS gives
+follow, each quoted with SHELL-QUOTE. With ARGUMENTS-FILE, a file
+UPDATE-LOCK-ARGUMENTS writes, the command instead sources that file
+when it runs and passes the arguments it sets, so the locker gets the
+arguments current at lock time."
+  (let* ((args (rest lock-command-line))
+         (words (append lock-command-line
+                        (when (and daemonize
+                                   (swaylock-command-p lock-command-line)
+                                   (not (member "-f" args :test #'equal))
+                                   (not (member "--daemonize" args
+                                                :test #'equal)))
+                          (list "-f")))))
+    (if arguments-file
+        (let ((file (shell-quote arguments-file)))
+          (format nil "if [ -r ~A ]; then . ~A; fi; ~{~A~^ ~} \"$@\""
+                  file file words))
+        (format nil "~{~A~^ ~}"
+                (append words
+                        (mapcar #'shell-quote
+                                (lock-extra-arguments lock-command-line)))))))
+
+(defparameter *lock-arguments-path* nil
+  "Native namestring of the lock arguments file, or NIL for the default
+under XDG_RUNTIME_DIR (see LOCK-ARGUMENTS-PATH).")
+
+(defvar *lock-arguments-file* nil
+  "Native namestring of the lock arguments file the idle lock command
+reads, set by ARM-LOCK-ARGUMENTS-FILE. While NIL, UPDATE-LOCK-ARGUMENTS
+writes nothing.")
+
+(defun lock-arguments-path ()
+  "Native namestring of the lock arguments file: *LOCK-ARGUMENTS-PATH*,
+else $XDG_RUNTIME_DIR/rhizome-lock-arguments-DISPLAY, where DISPLAY is
+the last component of $WAYLAND_DISPLAY, or wayland-0 when that is
+unset. NIL when neither *LOCK-ARGUMENTS-PATH* nor XDG_RUNTIME_DIR is
+set."
+  (or *lock-arguments-path*
+      (let ((runtime (uiop:getenv "XDG_RUNTIME_DIR"))
+            (display (uiop:getenv "WAYLAND_DISPLAY")))
+        (when (plusp (length runtime))
+          (format nil "~A/rhizome-lock-arguments-~A"
+                  (string-right-trim "/" runtime)
+                  (if (plusp (length display))
+                      (subseq display
+                              (1+ (or (position #\/ display :from-end t) -1)))
+                      "wayland-0"))))))
+
+(defun update-lock-arguments ()
+  "Rewrite the lock arguments file *LOCK-ARGUMENTS-FILE* names with one
+sh command: set -- and the arguments LOCK-EXTRA-ARGUMENTS gives for
+LOCK-COMMAND, each quoted with SHELL-QUOTE. The file is written mode
+0600 through a temporary file renamed over it. Return the path, or NIL
+when no file is armed or the write fails; a failure is logged. A lock
+argument provider calls this when the arguments it gives change."
+  (let ((path *lock-arguments-file*))
+    (when path
+      (handler-case
+          (let ((tmp (concatenate 'string path ".tmp")))
+            (with-open-file (s (uiop:parse-native-namestring tmp)
+                               :direction :output
+                               :if-exists :supersede
+                               :external-format :utf-8)
+              (cffi:foreign-funcall "chmod" :string tmp
+                                            :unsigned-int #o600 :int)
+              (format s "set --~{ ~A~}~%"
+                      (mapcar #'shell-quote
+                              (lock-extra-arguments (lock-command)))))
+            (unless (zerop (cffi:foreign-funcall "rename" :string tmp
+                                                          :string path :int))
+              (error "cannot rename ~A to ~A" tmp path))
+            path)
+        (error (e)
+          (format t "~&; Rhizome: lock arguments file not written: ~A~%" e)
+          nil)))))
+
+(defun arm-lock-arguments-file ()
+  "Set *LOCK-ARGUMENTS-FILE* to LOCK-ARGUMENTS-PATH and write it with
+UPDATE-LOCK-ARGUMENTS. Return the path, or NIL, with no file armed,
+when there is no path or the write fails."
+  (setf *lock-arguments-file* (lock-arguments-path))
+  (or (update-lock-arguments)
+      (setf *lock-arguments-file* nil)))
+
 (defun idle-timeout-seconds (value)
   "Return VALUE when it is a positive real number of seconds, else NIL.
 NIL or 0 in an :idle timeout disables that timeout."
   (and (realp value) (plusp value) value))
 
-(defun swayidle-lock-command (lock-command-line)
-  "Return LOCK-COMMAND-LINE (program and arguments) joined into the
-shell command string swayidle runs for the lock timeout.
+(defun swayidle-lock-command (lock-command-line &optional arguments-file)
+  "Return LOCK-COMMAND-LINE (program and arguments) as the shell
+command string swayidle runs for the lock timeout: LOCK-SHELL-COMMAND
+with ARGUMENTS-FILE and with DAEMONIZE true.
 swayidle -w waits for the command to exit, so the locker must return
 once the session is locked. A swaylock program whose arguments carry
 neither -f nor --daemonize gets -f appended. Any other locker runs as
 configured, and one that stays in the foreground blocks swayidle."
-  (let* ((program (princ-to-string (first lock-command-line)))
-         (args (rest lock-command-line))
-         (name (subseq program
-                       (1+ (or (position #\/ program :from-end t) -1)))))
-    (format nil "~{~A~^ ~}"
-            (if (and (string= name "swaylock")
-                     (not (member "-f" args :test #'equal))
-                     (not (member "--daemonize" args :test #'equal)))
-                (append lock-command-line (list "-f"))
-                lock-command-line))))
+  (lock-shell-command lock-command-line
+                      :daemonize t
+                      :arguments-file arguments-file))
 
-(defun idle-manager-arguments (lock-after dpms-after lock-command-line)
+(defun idle-manager-arguments (lock-after dpms-after lock-command-line
+                               &optional arguments-file)
   "Return the swayidle argument list for the :idle timeouts, or NIL when
 neither timeout is enabled.
 LOCK-AFTER is the seconds before LOCK-COMMAND-LINE (a list of program
-and arguments, as from LOCK-COMMAND) runs; see SWAYIDLE-LOCK-COMMAND.
+and arguments, as from LOCK-COMMAND) runs; see SWAYIDLE-LOCK-COMMAND,
+which ARGUMENTS-FILE passes to.
 DPMS-AFTER is the seconds before the outputs are turned off with wlopm.
 NIL or 0 disables either timeout on its own."
   (let ((lock (idle-timeout-seconds lock-after))
@@ -63,19 +197,21 @@ NIL or 0 disables either timeout on its own."
       (append (list "swayidle" "-w")
               (when lock
                 (list "timeout" (princ-to-string lock)
-                      (swayidle-lock-command lock-command-line)))
+                      (swayidle-lock-command lock-command-line
+                                             arguments-file)))
               (when dpms
                 (list "timeout" (princ-to-string dpms)
                       "wlopm --off *" "resume" "wlopm --on *"))))))
 
 (defun lock-screen ()
-  "Lock the session with the configured locker. Nothing happens until
-a locker is installed (sudo pacman -S swaylock)."
+  "Lock the session with the configured locker and the arguments the
+lock argument providers add (see LOCK-SHELL-COMMAND). Nothing happens
+until a locker is installed (sudo pacman -S swaylock)."
   (message "locking")
   (ignore-errors
     (launch-user-program
       (list "bash" "-c"
-            (format nil "~{~A~^ ~}" (lock-command)))))
+            (lock-shell-command (lock-command)))))
   t)
 
 (defun start-idle-locker ()
@@ -89,7 +225,9 @@ of inactivity. Called at WM startup; config changes need a restart."
               (launch-user-program
                 (list "swayidle" "-w"
                       "timeout" (format nil "~A" secs)
-                      (format nil "~{~A~^ ~}" (lock-command))))))
+                      (lock-shell-command
+                       (lock-command)
+                       :arguments-file *lock-arguments-file*)))))
       (format t "~&; Rhizome: idle locker armed (~As)~%" secs))))
 
 (defparameter *logout-armed-at* 0
