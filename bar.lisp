@@ -1382,19 +1382,20 @@ entries carry their actions inline."
         (t (config-getf (list :modules module) key :default nil))))
 
 (defun bar-handle-click (x)
-  "Handle a left click at X: run the module's :on-click command."
-  (let* ((hit (find-if (lambda (hb)
+  "Handle a left click at X on the bar under the pointer: run the
+module's :on-click command, or switch to the clicked workspace cell."
+  (let* ((hitboxes (bar-pointer-hitboxes))
+         (hit (find-if (lambda (hb)
                          (and (<= (second hb) x)
                               (< x (third hb))))
-
-                       *bar-hitboxes*))
+                       hitboxes))
          (module (first hit))
          (cell (find-if (lambda (hb)
                           (and (consp (first hb))
                                (eq (first (first hb)) :workspace-cell)
                                (<= (second hb) x)
                                (< x (third hb))))
-                        *bar-hitboxes*)))
+                        hitboxes)))
     (when (or module cell)
       (cond
         ;; Workspace cell: switch to it on this bar's screen via IPC
