@@ -60,7 +60,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              rule-no-focus \
              sequence-finish \
              focus-log \
-             float-stacking
+             float-stacking \
+             idle-manager
 
 .PHONY: all build test install docs clean help
 

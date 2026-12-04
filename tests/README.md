@@ -152,6 +152,12 @@ stubbed river requests. Run with:
 - `session-icons.lisp` — session management (lock command building,
   swayidle arming, logout confirm flow) and the bar icons module
   (icon discovery, 16x16 scaling, caching, per-entry actions).
+- `idle-manager.lisp` - the swayidle argument list built from
+  `(:idle ...)`: NIL or 0 disables the lock or the DPMS timeout on its
+  own, and with both disabled no swayidle starts. The lock timeout runs
+  the configured `(:lock ...)` locker; swaylock gets `-f` unless its
+  arguments already carry `-f` or `--daemonize`, and any other locker
+  runs as configured. Nothing is spawned.
 - `repl-server-config.lisp`: how the REPL server settings resolve.
   `:slynk` is read, an older `:swank` entry is honoured while `:slynk` is left at its
   defaults, `:slynk` wins when both are set, and the defaults apply.
