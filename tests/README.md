@@ -247,6 +247,16 @@ stubbed river requests. Run with:
   hidden windows cycle in window-number order whatever order the
   workspace lists them in, wrapping at either end; unnumbered windows
   come after the numbered ones.
+- `wallpaper-handover.lisp` - the wallpaper painter record: a later
+  rhizome process in the same session (a handover successor or a
+  restart) stops the painters the record lists, starting each output's
+  new painter first, and records its own; a recorded pid that is gone,
+  or now runs another program or another image, is never signalled and
+  leaves the record; a painter nobody recorded (variety's) is never
+  touched; a malformed record or no record reads as none; with the
+  module disabled an inherited painter stops too; the record is mode
+  0600 and named for the Wayland display. Processes, /proc reads, and
+  signals are stubbed.
 - `scratchpads.lisp` - the scratchpad module and the minimize paths:
   hiding a scratchpad, a client's minimize request, and the window
   menu's Minimize each send one river hide in the next render pass;

@@ -208,6 +208,14 @@
                      (lambda (handle) (push (list :kill handle) events))
                      (symbol-value (find-symbol "*WALLPAPER-HANDOVER-DELAY*" '#:rhizome))
                      0
+                     ;; The painter record lives in the fixture tree, and
+                     ;; no recorded pid is read from /proc or signalled
+                     (symbol-value (find-symbol "*WALLPAPER-RECORD-PATH*" '#:rhizome))
+                     (path "painter-record")
+                     (symbol-value (find-symbol "*WALLPAPER-CMDLINE-READER*" '#:rhizome))
+                     (constantly nil)
+                     (symbol-value (find-symbol "*WALLPAPER-TERMINATOR*" '#:rhizome))
+                     (lambda (pid) (push (list :signal pid) events))
                      (symbol-function (find-symbol "WALLPAPER-OUTPUT-NAMES" '#:rhizome))
                      (lambda () outputs))
                (setf (symbol-value (find-symbol "*WALLPAPER-CURSOR*" '#:rhizome)) 0)
