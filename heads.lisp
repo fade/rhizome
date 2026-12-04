@@ -4,19 +4,32 @@
 ;;; New windows open there, output-relative commands act on it, and
 ;;; commands move focus or the focused window between outputs.
 ;;;
-;;; The current output is, in order:
+;;; The current output is the first of these that applies. Items 1
+;;; and 2 follow keyboard focus; items 3 and 4 are fallbacks:
 ;;;   1. the output of the focused window;
-;;;   2. the output last selected by focus-output or
-;;;      move-window-to-output (an empty output clears keyboard focus,
-;;;      so 1 does not shadow it);
-;;;   3. the output under the seat's pointer;
+;;;   2. the output keyboard focus last moved to (*selected-output*),
+;;;      recorded by:
+;;;        - focus-output and move-window-to-output;
+;;;        - focusing a window or a frame, an empty one included;
+;;;        - a workspace switch that clears focus;
+;;;        - the prefix key, which records the current output so the
+;;;          key sequence keeps it wherever the pointer moves;
+;;;   3. the output under the seat's pointer, before focus first
+;;;      lands or when *selected-output* names a removed output;
 ;;;   4. the first output.
 
 (in-package #:rhizome)
 
 (defvar *selected-output* nil
-  "Output most recently selected by focus-output or
-move-window-to-output, or NIL.")
+  "Output holding keyboard focus, or NIL before focus first lands. The
+file header lists what records it.")
+
+(defun note-keyboard-output (output)
+  "Record OUTPUT as the output holding keyboard focus. NIL is ignored.
+Returns OUTPUT."
+  (when output
+    (setf *selected-output* output))
+  output)
 
 (defun live-output-p (output)
   "True when OUTPUT is a registered output."

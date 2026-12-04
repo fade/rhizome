@@ -67,7 +67,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              takeover-focus \
              lock-wallpaper \
              prefix-key-log \
-             bar-pointer-routing
+             bar-pointer-routing \
+             keyboard-output
 
 .PHONY: all build test install docs clean help
 
