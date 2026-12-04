@@ -194,6 +194,8 @@ stubbed river requests. Run with:
   (C-t, C-', set-prefix-key to s-t), zero-argument and event-taking
   bindings with their specials, sticky keymaps, and grabs skipped for
   an unmapped modifier until set-modifier maps it.
+- `prefix-key-log.lisp` - a key the prefix capture receives is logged
+  by its name only with debug event logging on, `(:debug (:events t))`.
 - `key-grabs.lisp` - grab sync against stubbed river requests: river
   grabs exactly the first keys the top keymaps bind; binding,
   unbinding, undefine-key, set-user-mod, set-modifier, set-prefix-key,

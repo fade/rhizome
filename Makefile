@@ -65,7 +65,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              wallpaper-handover \
              takeover-float-position \
              takeover-focus \
-             lock-wallpaper
+             lock-wallpaper \
+             prefix-key-log
 
 .PHONY: all build test install docs clean help
 
