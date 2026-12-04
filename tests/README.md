@@ -172,6 +172,15 @@ stubbed river requests. Run with:
   the configured `(:lock ...)` locker; swaylock gets `-f` unless its
   arguments already carry `-f` or `--daemonize`, and any other locker
   runs as configured. Nothing is spawned.
+- `lock-wallpaper.lisp` - the lock screen shows each output's current
+  wallpaper: with the wallpaper module loaded and swaylock as the
+  locker, the key-bound lock and the idle lock both pass one
+  `-i OUTPUT:FILE` per painted output, and the idle lock reads the
+  images current when it runs, after a repaint too. Without the module,
+  for an output with no painter, and for any other locker, no `-i` is
+  added; a provider that fails adds nothing; a file name with a space
+  or a quote reaches swaylock unchanged through bash and sh. A stand-in
+  swaylock records its arguments; no locker or painter runs.
 - `repl-server-config.lisp`: how the REPL server settings resolve.
   `:slynk` is read, an older `:swank` entry is honoured while `:slynk` is left at its
   defaults, `:slynk` wins when both are set, and the defaults apply.

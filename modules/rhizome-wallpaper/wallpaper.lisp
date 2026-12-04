@@ -30,6 +30,11 @@
 ;;; painters the record lists once it paints, or once the output is
 ;;; gone. A recorded pid is signalled only while /proc/PID/cmdline still
 ;;; equals the recorded argv; any other entry is dropped unsignalled.
+;;;
+;;; With swaylock as the locker, the lock screen shows the image each
+;;; output's painter shows: the module adds -i OUTPUT:FILE per painted
+;;; output to the lock command (see wallpaper-lock-arguments). Other
+;;; lockers get no extra arguments.
 
 (in-package #:rhizome)
 
@@ -405,10 +410,26 @@ Return true when any was stopped."
       (wallpaper-retire-inherited entry))
     (and doomed t)))
 
+(defun wallpaper-lock-arguments (lock-command-line)
+  "The swaylock arguments that show each output's current wallpaper:
+-i OUTPUT:FILE for every output with a painter this process started,
+sorted by output. NIL unless LOCK-COMMAND-LINE runs swaylock. A lock
+argument provider (see *LOCK-ARGUMENT-PROVIDERS*)."
+  (when (swaylock-command-p lock-command-line)
+    (loop for (name . file)
+            in (sort (loop for name being the hash-keys of *wallpaper-painters*
+                             using (hash-value painter)
+                           when (stringp (getf painter :file))
+                             collect (cons name (getf painter :file)))
+                     #'string< :key #'car)
+          collect "-i"
+          collect (format nil "~A:~A" name file))))
+
 (defun wallpaper-paint-output (name file mode)
   "Start a painter for FILE on the output NAME, then retire the painter
 this process started there before and any painter an earlier rhizome
-process recorded there, and rewrite the painter record. Return FILE,
+process recorded there, and rewrite the painter record and the lock
+arguments (see UPDATE-LOCK-ARGUMENTS). Return FILE,
 or NIL when the painter fails to start, which leaves the old painters
 running."
   (wallpaper-inherited)
@@ -428,6 +449,7 @@ running."
         (wallpaper-retire-inherited-if
          (lambda (output) (string= output name)))
         (wallpaper-write-record)
+        (update-lock-arguments)
         file)
     (error (e)
       (format t "~&; Rhizome: wallpaper ~A: painter failed to start: ~A~%"
@@ -437,13 +459,14 @@ running."
 (defun wallpaper-forget-output (name)
   "Retire the painters for the output NAME, the one this process
 started and any an earlier rhizome process recorded, and rewrite the
-painter record."
+painter record and the lock arguments."
   (let ((old (gethash name *wallpaper-painters*)))
     (remhash name *wallpaper-painters*)
     (when old
       (wallpaper-retire (getf old :process)))
     (wallpaper-retire-inherited-if (lambda (output) (string= output name)))
-    (wallpaper-write-record)))
+    (wallpaper-write-record)
+    (update-lock-arguments)))
 
 (defun wallpaper-stop ()
   "Retire every painter this process started and every painter an
@@ -524,6 +547,9 @@ the painters this module started."
       (:no-outputs "wallpaper: no outputs")
       (:no-images "wallpaper: no images found")
       (t (format nil "wallpaper: ~D output~:P painted" (length result))))))
+
+;; The lock screen shows each output's current wallpaper.
+(pushnew 'wallpaper-lock-arguments *lock-argument-providers*)
 
 (add-hook :outputs-changed 'wallpaper-sync)
 
