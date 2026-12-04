@@ -160,7 +160,9 @@ monitor unplugged mid-swap) are skipped."
 the remembered placements and config rules (the live session
 arrangement wins over both). Applies workspace, floating
 geometry, minimized state, and fullscreen. The recorded output wins
-when it is registered; see RESTORE-WINDOW-OUTPUT."
+when it is registered; see RESTORE-WINDOW-OUTPUT. A float with a saved
+position keeps it and skips first placement; one without is placed
+as a new float."
   (when (and *takeover-state* (window-identifier win))
     (let* ((entry (cdr (assoc (window-identifier win)
                                (getf *takeover-state* :windows)
@@ -192,7 +194,11 @@ when it is registered; see RESTORE-WINDOW-OUTPUT."
                 (when (getf entry :float-width)
                   (setf (window-float-width win) (getf entry :float-width)))
                 (when (getf entry :float-height)
-                  (setf (window-float-height win) (getf entry :float-height))))
+                  (setf (window-float-height win) (getf entry :float-height)))
+                ;; A saved position supersedes first placement
+                ;; (FLOAT-PLACE-NEW), which would centre the window
+                (when (and (getf entry :float-x) (getf entry :float-y))
+                  (remhash win *float-centre-pending*)))
               ;; Fullscreen only once WIN is on its recorded output;
               ;; APPLY-TAKEOVER-TREES requests it for the rest
               (when (and (getf entry :fullscreen)
