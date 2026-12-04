@@ -5,24 +5,30 @@
 ;;; commands move focus or the focused window between outputs.
 ;;;
 ;;; The current output is the first of these that applies. Items 1
-;;; and 2 follow keyboard focus; items 3 and 4 are fallbacks:
+;;; and 2 follow keyboard focus; items 3 to 5 are fallbacks:
 ;;;   1. the output of the focused window;
 ;;;   2. the output keyboard focus last moved to (*selected-output*),
 ;;;      recorded by:
 ;;;        - focus-output and move-window-to-output;
 ;;;        - focusing a window or a frame, an empty one included;
 ;;;        - a workspace switch that clears focus;
-;;;        - the prefix key, which records the current output so the
-;;;          key sequence keeps it wherever the pointer moves;
-;;;   3. the output under the seat's pointer, before focus first
+;;;   3. while a prefix key sequence runs, the output that was current
+;;;      when its prefix key was pressed (*key-sequence-output*), so
+;;;      the pointer crossing to another output mid-sequence changes
+;;;      nothing; the sequence ending clears it;
+;;;   4. the output under the seat's pointer, before focus first
 ;;;      lands or when *selected-output* names a removed output;
-;;;   4. the first output.
+;;;   5. the first output.
 
 (in-package #:rhizome)
 
 (defvar *selected-output* nil
   "Output holding keyboard focus, or NIL before focus first lands. The
 file header lists what records it.")
+
+(defvar *key-sequence-output* nil
+  "Output that was current when the prefix key opened the running key
+sequence, or NIL outside a sequence. Set and cleared by prefix.lisp.")
 
 (defun note-keyboard-output (output)
   "Record OUTPUT as the output holding keyboard focus. NIL is ignored.
@@ -61,6 +67,7 @@ See the file header for the order of precedence."
                  (live-output-p (window-output focused))
                  (window-output focused))
             (and (live-output-p *selected-output*) *selected-output*)
+            (and (live-output-p *key-sequence-output*) *key-sequence-output*)
             (pointer-output)
             (first outputs))))))
 
