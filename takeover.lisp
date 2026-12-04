@@ -51,10 +51,12 @@ are not worth serializing)."
 
 (defun takeover-window-entry (win)
   "WIN's takeover entry, keyed by its stable identifier. :output is
-the connector name of WIN's output, or NIL."
+the connector name of WIN's output, or NIL. :fullscreen is true when
+WIN is fullscreen."
   (cons (window-identifier win)
         (list :workspace (window-workspace win)
               :output (window-output-connector-name win)
+              :fullscreen (window-fullscreen-p win)
               :float (window-floating-p win)
               :float-x (window-float-x win)
               :float-y (window-float-y win)
@@ -161,8 +163,8 @@ monitor unplugged mid-swap) are skipped."
   "Per-window restore, called from the :identifier handler AFTER
 the remembered placements and config rules (the live session
 arrangement wins over both). Applies workspace, floating
-geometry, and minimized state. The recorded output wins when it is
-registered; see RESTORE-WINDOW-OUTPUT."
+geometry, minimized state, and fullscreen. The recorded output wins
+when it is registered; see RESTORE-WINDOW-OUTPUT."
   (when (and *takeover-state* (window-identifier win))
     (let* ((entry (cdr (assoc (window-identifier win)
                                (getf *takeover-state* :windows)
@@ -192,6 +194,13 @@ registered; see RESTORE-WINDOW-OUTPUT."
                   (setf (window-float-width win) (getf entry :float-width)))
                 (when (getf entry :float-height)
                   (setf (window-float-height win) (getf entry :float-height))))
+              ;; Fullscreen only once WIN is on its recorded output;
+              ;; APPLY-TAKEOVER-TREES requests it for the rest
+              (when (and (getf entry :fullscreen)
+                         (not (window-fullscreen-p win))
+                         (equal (window-output-connector-name win)
+                                (getf entry :output)))
+                (queue-fullscreen-request win t))
               (request-manage-dirty)
               (let ((now (window-output-connector-name win))
                     (saved (getf entry :output)))
@@ -273,7 +282,8 @@ options, such as the :user mark, carry through unchanged."
                (nthcdr 5 sexp)))))
 
 (defun apply-takeover-trees ()
-  "The settled moment: rebuild every workspace's frame tree and
+  "The settled moment: rebuild every workspace's frame tree, request
+fullscreen for each recorded fullscreen window not yet fullscreen, and
 restore focus, then consume the takeover state."
   (when *takeover-state*
     ;; Heads named at boot may not have been known yet; by now they are
@@ -291,6 +301,9 @@ restore focus, then consume the takeover state."
                              :key #'window-identifier :test #'equal)
             when (and win (getf (cdr pair) :output))
               do (restore-window-output win (getf (cdr pair) :output))
+            when (and win (getf (cdr pair) :fullscreen)
+                      (not (window-fullscreen-p win)))
+              do (queue-fullscreen-request win t)
             when (and old-number win)
               do (setf (gethash old-number number-map)
                        (window-number win)))
