@@ -50,7 +50,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              idle-wait frame-pacing workspace-slide drag-cancel \
              rule-no-focus sequence-finish focus-log \
              module-sources output-rules-by-name output-hotplug \
-             float-stacking idle-manager
+             float-stacking idle-manager takeover-float-position \
+             takeover-focus
 
 .PHONY: all build test install docs clean help
 
