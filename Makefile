@@ -64,7 +64,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              idle-manager \
              wallpaper-handover \
              takeover-float-position \
-             takeover-focus
+             takeover-focus \
+             lock-wallpaper
 
 .PHONY: all build test install docs clean help
 

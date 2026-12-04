@@ -117,6 +117,9 @@
    #:logout-session
    #:logout-confirm
    #:start-idle-locker
+   #:*lock-argument-providers*
+   #:swaylock-command-p
+   #:update-lock-arguments
    ;; Prefix key engine
    #:define-prefix-key
    #:define-keymap-key

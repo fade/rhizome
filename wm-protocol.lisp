@@ -819,10 +819,16 @@ and the event when it was read."
 
   ;; Idle management: swayidle with configurable lock/DPMS timeouts
   ;; (:idle (:lock-after 300 :dpms-after 600)). NIL or 0 disables one
-  ;; timeout; with both disabled no swayidle starts.
+  ;; timeout; with both disabled no swayidle starts. The lock command
+  ;; reads the locker's extra arguments (the wallpaper module's images)
+  ;; from the lock arguments file when it runs, so a later repaint
+  ;; reaches the idle lock without restarting swayidle.
   (let* ((lock-after (config-getf '(:idle) :lock-after :default 300))
          (dpms-after (config-getf '(:idle) :dpms-after :default 600))
-         (args (idle-manager-arguments lock-after dpms-after (lock-command))))
+         (args (idle-manager-arguments
+                lock-after dpms-after (lock-command)
+                (and (idle-timeout-seconds lock-after)
+                     (arm-lock-arguments-file)))))
     (when args
       ;; Kill any previous instance, then start
       (uiop:run-program '("pkill" "-x" "swayidle") :ignore-error-status t)
