@@ -217,9 +217,11 @@ stubbed river requests. Run with:
 - `keyboard-output.lisp` - keyboard commands and new windows act on
   the output holding keyboard focus, whatever the pointer rests on:
   focusing a frame (an empty one included) and a workspace switch
-  that clears focus make their output current, the prefix key keeps
-  the current output for its key sequence, the pointer's output
-  counts only before focus first lands, and sloppy focus still moves
+  that clears focus make their output current; a prefix key sequence
+  keeps the output current at its prefix key for its own commands
+  and leaves no trace once it runs a command, is aborted, times out,
+  or fails to open its capture surface; the pointer's output counts
+  only before focus first lands; and sloppy focus still moves
   keyboard focus.
 - `ribbon-clip.lisp` - a ribbon on the second of two outputs: a
   column wholly outside its output is hidden, a column across an

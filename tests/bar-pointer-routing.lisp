@@ -34,6 +34,12 @@
 (defvar *br-commands* nil "Shell commands the bar ran, newest first.")
 (defvar *br-veils* nil "Registry names of bars a hover veil was drawn on.")
 
+(defun br-connector (output)
+  "The connector name of the fake OUTPUT a bar is drawn for."
+  (ecase output
+    (:hdmi-output "HDMI-A-1")
+    (:dvi-output "DVI-D-1")))
+
 (setf (symbol-function 'bar-run-command)
       (lambda (command) (push command *br-commands*))
       (symbol-function 'bar-snapshot)
@@ -41,8 +47,12 @@
       (symbol-function 'bar-module-parts)
       (lambda (module)
         (ecase module
-          ;; one workspace cell, "3", on connector DP-1
-          (:workspaces (list (list "3" nil :cell (list 3 "DP-1") :gap 8)))
+          ;; one workspace cell, "3", on the connector of the bar being
+          ;; drawn
+          (:workspaces (list (list "3" nil
+                                   :cell (list 3 (br-connector
+                                                  *bar-render-output*))
+                                   :gap 8)))
           (:clock (list (list "12:00")))))
       (symbol-function 'bar-draw-text)
       (lambda (&rest args) (declare (ignore args)) nil)
@@ -127,9 +137,15 @@
          (list (and (gethash :hitboxes *br-hdmi*) t)
                (and (gethash :hitboxes *br-dvi*) t))
          '(t t))
-  (br-ok "a left click on a workspace cell switches that workspace on its connector"
+  (br-ok "the two bars draw the same cell at the same x"
+         (eql (br-cell-x *br-hdmi*) (br-cell-x *br-dvi*))
+         t)
+  (br-ok "a left click on the second bar's workspace cell names the second bar's connector"
          (br-click :dvi-surface (br-cell-x *br-dvi*))
-         "rhizome-cmd switch-workspace 3 DP-1")
+         "rhizome-cmd switch-workspace 3 DVI-D-1")
+  (br-ok "a left click on the first bar's workspace cell names the first bar's connector"
+         (br-click :hdmi-surface (br-cell-x *br-hdmi*))
+         "rhizome-cmd switch-workspace 3 HDMI-A-1")
   (br-ok "a left click on a module runs its :on-click command"
          (br-click :hdmi-surface (br-module-x *br-hdmi* :clock))
          "clock-click")
