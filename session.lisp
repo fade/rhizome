@@ -27,6 +27,47 @@
         (args (config-getf '(:lock) :args :default nil)))
     (if (listp program) program (list* program args))))
 
+(defun idle-timeout-seconds (value)
+  "Return VALUE when it is a positive real number of seconds, else NIL.
+NIL or 0 in an :idle timeout disables that timeout."
+  (and (realp value) (plusp value) value))
+
+(defun swayidle-lock-command (lock-command-line)
+  "Return LOCK-COMMAND-LINE (program and arguments) joined into the
+shell command string swayidle runs for the lock timeout.
+swayidle -w waits for the command to exit, so the locker must return
+once the session is locked. A swaylock program whose arguments carry
+neither -f nor --daemonize gets -f appended. Any other locker runs as
+configured, and one that stays in the foreground blocks swayidle."
+  (let* ((program (princ-to-string (first lock-command-line)))
+         (args (rest lock-command-line))
+         (name (subseq program
+                       (1+ (or (position #\/ program :from-end t) -1)))))
+    (format nil "~{~A~^ ~}"
+            (if (and (string= name "swaylock")
+                     (not (member "-f" args :test #'equal))
+                     (not (member "--daemonize" args :test #'equal)))
+                (append lock-command-line (list "-f"))
+                lock-command-line))))
+
+(defun idle-manager-arguments (lock-after dpms-after lock-command-line)
+  "Return the swayidle argument list for the :idle timeouts, or NIL when
+neither timeout is enabled.
+LOCK-AFTER is the seconds before LOCK-COMMAND-LINE (a list of program
+and arguments, as from LOCK-COMMAND) runs; see SWAYIDLE-LOCK-COMMAND.
+DPMS-AFTER is the seconds before the outputs are turned off with wlopm.
+NIL or 0 disables either timeout on its own."
+  (let ((lock (idle-timeout-seconds lock-after))
+        (dpms (idle-timeout-seconds dpms-after)))
+    (when (or lock dpms)
+      (append (list "swayidle" "-w")
+              (when lock
+                (list "timeout" (princ-to-string lock)
+                      (swayidle-lock-command lock-command-line)))
+              (when dpms
+                (list "timeout" (princ-to-string dpms)
+                      "wlopm --off *" "resume" "wlopm --on *"))))))
+
 (defun lock-screen ()
   "Lock the session with the configured locker. Nothing happens until
 a locker is installed (sudo pacman -S swaylock)."
