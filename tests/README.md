@@ -292,7 +292,9 @@ stubbed river requests. Run with:
 - `bar-pointer-routing.lisp` - with a bar on each of two outputs, a
   left click on a workspace cell switches that workspace on the
   clicked bar's connector, a left click on a module runs its
-  `:on-click` command, and each bar keeps its own hitboxes.
+  `:on-click` command, and each bar keeps its own hitboxes; the hover
+  veil is drawn only on the bar under the pointer, and moving to
+  another bar over a module of the same name redraws it there.
 - `module-sources.lisp` - named sources own what they register: a
   module's keybindings and window rules survive reload-config (#25),
   the :config source is replaced wholesale by re-reading the file,
