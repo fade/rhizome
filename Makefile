@@ -62,7 +62,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              focus-log \
              float-stacking \
              idle-manager \
-             wallpaper-handover
+             wallpaper-handover \
+             takeover-float-position
 
 .PHONY: all build test install docs clean help
 
