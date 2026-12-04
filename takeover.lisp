@@ -166,7 +166,9 @@ arrangement wins over both). Applies workspace, floating
 geometry, minimized state, and fullscreen. The recorded output wins
 when it is registered; see RESTORE-WINDOW-OUTPUT. A float with a saved
 position keeps it and skips first placement; one without is placed
-as a new float."
+as a new float. WIN takes no autofocus on map: the focus saved in the
+takeover state stands. Logs the saved connector name, marked pending
+while WIN is not yet on that output."
   (when (and *takeover-state* (window-identifier win))
     (let* ((entry (cdr (assoc (window-identifier win)
                                (getf *takeover-state* :windows)
@@ -174,6 +176,13 @@ as a new float."
       (when entry
         (handler-case
             (progn
+              ;; APPLY-TAKEOVER-TREES restores the saved focus; an
+              ;; autofocus on map would take it once WIN shows
+              (when (eq *pending-autofocus* win)
+                (setf *pending-autofocus* nil)
+                (focus-log "autofocus-suppressed"
+                           :window (focus-log-window win)
+                           :reason "takeover"))
               ;; Stamp the output so the manage pass adopts the
               ;; window onto its remembered output and workspace,
               ;; not the current ones
@@ -212,7 +221,7 @@ as a new float."
                     (saved (getf entry :output)))
                 (format t "~&; Rhizome: takeover: ~A → output ~A~:[~; (pending)~] workspace ~A~%"
                         (window-identifier win)
-                        (or now saved)
+                        (if (stringp saved) saved now)
                         (and (stringp saved) (not (equal now saved)))
                         (getf entry :workspace))))
           (error (e)
