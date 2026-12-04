@@ -18,16 +18,24 @@
 ;;; A directory may start with "~/", "$HOME/", or "${HOME}/"; a
 ;;; trailing "*" adds every subdirectory below it.
 ;;;
-;;; Only processes this module started are ever stopped. A re-pick
+;;; Only painters this module started are ever stopped. A re-pick
 ;;; starts the new painter first and stops the old one
 ;;; *wallpaper-handover-delay* seconds later. Another painter, such as
 ;;; variety's swaybg, is left alone.
+;;;
+;;; The painter record, $XDG_RUNTIME_DIR/rhizome-wallpaper-painters-DISPLAY
+;;; (DISPLAY is $WAYLAND_DISPLAY, default wayland-0), lists each painter
+;;; by output, pid, image, and argv. A rhizome process started later in
+;;; the same session (a handover successor or a restart) stops the
+;;; painters the record lists once it paints, or once the output is
+;;; gone. A recorded pid is signalled only while /proc/PID/cmdline still
+;;; equals the recorded argv; any other entry is dropped unsignalled.
 
 (in-package #:rhizome)
 
 (defvar *wallpaper-painters* (make-hash-table :test #'equal)
-  "Connector name -> plist (:process HANDLE :pid PID :file FILE) for
-the swaybg process this module started for that output.")
+  "Connector name -> plist (:process HANDLE :pid PID :file FILE :argv
+ARGV) for the swaybg process this process started for that output.")
 
 (defvar *wallpaper-cursor* 0
   "Index of the next image for :sequential selection.")
@@ -67,6 +75,51 @@ process handle.")
 (defvar *wallpaper-killer* 'wallpaper-kill-process
   "Function of a process handle from *wallpaper-launcher* that stops
 it.")
+
+(defun wallpaper-process-pid (process)
+  "The pid of PROCESS, a process-info, or NIL."
+  (ignore-errors (uiop:process-info-pid process)))
+
+(defun wallpaper-read-cmdline (pid)
+  "The argv of process PID, read from /proc/PID/cmdline, as a list of
+strings. NIL when PID does not exist, has an empty cmdline (a zombie
+or kernel thread), or cannot be read."
+  (ignore-errors
+   (let* ((nul (string (code-char 0)))
+          (text (uiop:read-file-string
+                 (format nil "/proc/~D/cmdline" pid)
+                 :external-format '(:utf-8 :replacement #\?)))
+          (parts (uiop:split-string text :separator nul)))
+     (when (plusp (length text))
+       (if (string= "" (car (last parts)))
+           (butlast parts)
+           parts)))))
+
+(defun wallpaper-signal-term (pid)
+  "Send SIGTERM to process PID."
+  (sb-unix:unix-kill pid sb-unix:sigterm))
+
+(defvar *wallpaper-pid-function* 'wallpaper-process-pid
+  "Function of a process handle from *wallpaper-launcher* that returns
+its pid, or NIL.")
+
+(defvar *wallpaper-cmdline-reader* 'wallpaper-read-cmdline
+  "Function of a pid that returns that process's argv as a list of
+strings, or NIL when no such process runs.")
+
+(defvar *wallpaper-terminator* 'wallpaper-signal-term
+  "Function of a pid that stops a recorded painter this process did
+not start.")
+
+(defparameter *wallpaper-record-path* nil
+  "Native namestring of the painter record, or NIL for the default
+under XDG_RUNTIME_DIR (see wallpaper-record-path).")
+
+(defvar *wallpaper-inherited* :unread
+  "Record entries for painters an earlier rhizome process started that
+still run and are not yet stopped, or :unread before the record is
+read. Each entry is a plist (:output NAME :pid PID :file FILE :argv
+ARGV).")
 
 ;;; --- Configuration ---
 
@@ -191,38 +244,190 @@ NAMES or IMAGES is empty."
   (list *wallpaper-program* "-o" name "-i" file
         "-m" (wallpaper-mode-argument mode)))
 
-(defun wallpaper-retire (process)
-  "Stop PROCESS, a painter this module started, after
+(defun wallpaper-after-delay (stop)
+  "Call STOP, a function of no arguments, after
 *wallpaper-handover-delay* seconds on a separate thread, or at once
-when the delay is 0."
-  (let ((delay *wallpaper-handover-delay*)
-        (killer *wallpaper-killer*))
-    (flet ((stop ()
-             (handler-case (funcall killer process)
+when the delay is 0. An error STOP signals is logged."
+  (let ((delay *wallpaper-handover-delay*))
+    (flet ((run ()
+             (handler-case (funcall stop)
                (error (e)
                  (format t "~&; Rhizome: wallpaper: stopping a painter failed: ~A~%"
                          e)))))
       (if (and (realp delay) (plusp delay))
-          (bt:make-thread (lambda () (sleep delay) (stop))
+          (bt:make-thread (lambda () (sleep delay) (run))
                           :name "rhizome wallpaper handover")
-          (stop)))
+          (run)))))
+
+(defun wallpaper-retire (process)
+  "Stop PROCESS, a painter this process started, after
+*wallpaper-handover-delay* seconds on a separate thread, or at once
+when the delay is 0."
+  (let ((killer *wallpaper-killer*))
+    (wallpaper-after-delay (lambda () (funcall killer process)))
     process))
 
+(defun wallpaper-record-path ()
+  "Native namestring of the painter record: *wallpaper-record-path*,
+else $XDG_RUNTIME_DIR/rhizome-wallpaper-painters-DISPLAY, where
+DISPLAY is the last component of $WAYLAND_DISPLAY, or wayland-0 when
+that is unset. NIL when neither *wallpaper-record-path* nor
+XDG_RUNTIME_DIR is set: no record is read or written."
+  (or *wallpaper-record-path*
+      (let ((runtime (uiop:getenv "XDG_RUNTIME_DIR"))
+            (display (uiop:getenv "WAYLAND_DISPLAY")))
+        (when (plusp (length runtime))
+          (format nil "~A/rhizome-wallpaper-painters-~A"
+                  (string-right-trim "/" runtime)
+                  (if (plusp (length display))
+                      (subseq display
+                              (1+ (or (position #\/ display :from-end t) -1)))
+                      "wayland-0"))))))
+
+(defun wallpaper-record-entry-p (entry)
+  "True when ENTRY is a plist with a string :output, a positive integer
+:pid, and a non-empty list of strings as :argv."
+  (ignore-errors
+   (let ((argv (getf entry :argv)))
+     (and (stringp (getf entry :output))
+          (typep (getf entry :pid) '(integer 1))
+          (consp argv)
+          (every #'stringp argv)
+          t))))
+
+(defun wallpaper-read-record ()
+  "The well-formed entries of the painter record, a file holding
+(:painters (ENTRY ...)). NIL when there is no record path or no
+record; an unreadable record is logged and reads as NIL."
+  (let ((path (wallpaper-record-path)))
+    (when path
+      (handler-case
+          (with-open-file (s (uiop:parse-native-namestring path)
+                             :if-does-not-exist nil
+                             :external-format :utf-8)
+            (when s
+              (let ((form (with-standard-io-syntax
+                            (let ((*read-eval* nil))
+                              (read s nil nil)))))
+                (and (listp form)
+                     (remove-if-not #'wallpaper-record-entry-p
+                                    (getf form :painters))))))
+        (error (e)
+          (format t "~&; Rhizome: wallpaper: painter record unreadable: ~A~%"
+                  e)
+          nil)))))
+
+(defun wallpaper-painter-running-p (entry
+                                    &optional (reader *wallpaper-cmdline-reader*))
+  "True when the process with ENTRY's pid runs exactly ENTRY's argv, as
+READER reports it. False for a dead pid and for a pid the kernel has
+reused for another program."
+  (equal (ignore-errors (funcall reader (getf entry :pid)))
+         (getf entry :argv)))
+
+(defun wallpaper-inherited ()
+  "The painters an earlier rhizome process recorded that still run and
+are not yet stopped. The first call reads the record; an entry whose
+pid no longer runs its recorded argv is dropped and never signalled."
+  (when (eq *wallpaper-inherited* :unread)
+    (let ((own (loop for painter being the hash-values of *wallpaper-painters*
+                     collect (getf painter :pid))))
+      (setf *wallpaper-inherited*
+            (remove-duplicates
+             (remove-if (lambda (entry)
+                          (or (member (getf entry :pid) own)
+                              (not (wallpaper-painter-running-p entry))))
+                        (wallpaper-read-record))
+             :key (lambda (entry) (getf entry :pid))))))
+  *wallpaper-inherited*)
+
+(defun wallpaper-record-entries ()
+  "Record entries for the painters this process started that have a
+pid, and for the inherited painters not yet stopped, sorted by output."
+  (sort (append (loop for name being the hash-keys of *wallpaper-painters*
+                        using (hash-value painter)
+                      when (getf painter :pid)
+                        collect (list :output name
+                                      :pid (getf painter :pid)
+                                      :file (getf painter :file)
+                                      :argv (getf painter :argv)))
+                (copy-list (wallpaper-inherited)))
+        #'string< :key (lambda (entry) (getf entry :output))))
+
+(defun wallpaper-write-record ()
+  "Replace the painter record with (:painters ENTRIES), ENTRIES from
+wallpaper-record-entries, through a mode 0600 temporary file renamed
+over it. Does nothing without a record path; a failure is logged."
+  (let ((path (wallpaper-record-path)))
+    (when path
+      (handler-case
+          (let ((entries (wallpaper-record-entries))
+                (tmp (concatenate 'string path ".tmp")))
+            (with-open-file (s (uiop:parse-native-namestring tmp)
+                               :direction :output
+                               :if-exists :supersede
+                               :external-format :utf-8)
+              (cffi:foreign-funcall "chmod" :string tmp
+                                            :unsigned-int #o600 :int)
+              (with-standard-io-syntax
+                (write (list :painters entries) :stream s :readably t))
+              (terpri s))
+            (unless (zerop (cffi:foreign-funcall "rename" :string tmp
+                                                          :string path :int))
+              (error "cannot rename ~A to ~A" tmp path)))
+        (error (e)
+          (format t "~&; Rhizome: wallpaper: painter record not written: ~A~%"
+                  e))))))
+
+(defun wallpaper-retire-inherited (entry)
+  "Stop ENTRY, a painter an earlier rhizome process recorded, after
+*wallpaper-handover-delay* seconds: SIGTERM to its pid, sent only
+while its cmdline still equals the recorded argv. ENTRY leaves the
+inherited painters at once."
+  (setf *wallpaper-inherited* (remove entry (wallpaper-inherited)))
+  (format t "~&; Rhizome: wallpaper ~A: stopping painter ~D left by an earlier rhizome~%"
+          (getf entry :output) (getf entry :pid))
+  (let ((reader *wallpaper-cmdline-reader*)
+        (terminator *wallpaper-terminator*))
+    (wallpaper-after-delay
+     (lambda ()
+       (when (wallpaper-painter-running-p entry reader)
+         (funcall terminator (getf entry :pid)))))
+    entry))
+
+(defun wallpaper-retire-inherited-if (predicate)
+  "Stop each inherited painter whose output name satisfies PREDICATE.
+Return true when any was stopped."
+  (let ((doomed (remove-if-not (lambda (entry)
+                                 (funcall predicate (getf entry :output)))
+                               (wallpaper-inherited))))
+    (dolist (entry doomed)
+      (wallpaper-retire-inherited entry))
+    (and doomed t)))
+
 (defun wallpaper-paint-output (name file mode)
-  "Start a painter for FILE on the output NAME, then retire the
-painter this module started there before. Return FILE, or NIL when
-the painter fails to start, which leaves the old painter running."
+  "Start a painter for FILE on the output NAME, then retire the painter
+this process started there before and any painter an earlier rhizome
+process recorded there, and rewrite the painter record. Return FILE,
+or NIL when the painter fails to start, which leaves the old painters
+running."
+  (wallpaper-inherited)
   (handler-case
-      (let* ((process (funcall *wallpaper-launcher*
-                               (wallpaper-command-line name file mode)))
+      (let* ((argv (wallpaper-command-line name file mode))
+             (process (funcall *wallpaper-launcher* argv))
              (old (gethash name *wallpaper-painters*)))
         (setf (gethash name *wallpaper-painters*)
               (list :process process
-                    :pid (ignore-errors (uiop:process-info-pid process))
-                    :file file))
+                    :pid (ignore-errors
+                          (funcall *wallpaper-pid-function* process))
+                    :file file
+                    :argv argv))
         (format t "~&; Rhizome: wallpaper ~A: ~A~%" name file)
         (when old
           (wallpaper-retire (getf old :process)))
+        (wallpaper-retire-inherited-if
+         (lambda (output) (string= output name)))
+        (wallpaper-write-record)
         file)
     (error (e)
       (format t "~&; Rhizome: wallpaper ~A: painter failed to start: ~A~%"
@@ -230,16 +435,25 @@ the painter fails to start, which leaves the old painter running."
       nil)))
 
 (defun wallpaper-forget-output (name)
-  "Retire the painter this module started for the output NAME."
+  "Retire the painters for the output NAME, the one this process
+started and any an earlier rhizome process recorded, and rewrite the
+painter record."
   (let ((old (gethash name *wallpaper-painters*)))
     (remhash name *wallpaper-painters*)
     (when old
-      (wallpaper-retire (getf old :process)))))
+      (wallpaper-retire (getf old :process)))
+    (wallpaper-retire-inherited-if (lambda (output) (string= output name)))
+    (wallpaper-write-record)))
 
 (defun wallpaper-stop ()
-  "Retire every painter this module started."
-  (dolist (name (loop for name being the hash-keys of *wallpaper-painters*
-                      collect name))
+  "Retire every painter this process started and every painter an
+earlier rhizome process recorded."
+  (dolist (name (remove-duplicates
+                 (append (loop for name being the hash-keys of *wallpaper-painters*
+                               collect name)
+                         (mapcar (lambda (entry) (getf entry :output))
+                                 (wallpaper-inherited)))
+                 :test #'string=))
     (wallpaper-forget-output name)))
 
 (defun wallpaper-repaint (&optional (names (wallpaper-output-names)))
@@ -269,10 +483,11 @@ When disabled, retire every painter this module started and return
 
 (defun wallpaper-sync ()
   "Match the painters to the enabled outputs: retire the painter of an
-output that is gone and paint each output that has none. With
-per-output NIL, a new output gets the image the others show. When
-disabled, retire every painter this module started. Runs on the
-:outputs-changed hook."
+output that is gone and paint each output that has none. Once any
+output is known, a painter an earlier rhizome process recorded for an
+output that is gone is retired too. With per-output NIL, a new output
+gets the image the others show. When disabled, retire every painter
+this process started or inherited. Runs on the :outputs-changed hook."
   (if (not (wallpaper-enabled-p))
       (progn (wallpaper-stop) nil)
       (let ((current (wallpaper-output-names)))
@@ -280,6 +495,11 @@ disabled, retire every painter this module started. Runs on the
                             collect name))
           (unless (member name current :test #'string=)
             (wallpaper-forget-output name)))
+        (when (and current
+                   (wallpaper-retire-inherited-if
+                    (lambda (output)
+                      (not (member output current :test #'string=)))))
+          (wallpaper-write-record))
         (let ((new (remove-if (lambda (name) (gethash name *wallpaper-painters*))
                               current))
               (shared (and (not (wallpaper-setting :per-output t))

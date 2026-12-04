@@ -44,7 +44,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              ipc-client-lifecycle ipc-client-idle \
              frame-cycling frame-cycle-skip-empty stumpwm-aliases \
              stumpwm-group-eval-exec notifications scratchpads \
-             wallpaper coverage bar-outline bar-dot shadow \
+             wallpaper wallpaper-handover coverage bar-outline bar-dot shadow \
              grow-frame launch-directory bar-launch-core \
              compositor-loss prompt-popup keyboard-output raw-mode \
              idle-wait frame-pacing workspace-slide drag-cancel \
