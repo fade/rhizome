@@ -319,16 +319,25 @@ stubbed river requests. Run with:
   `:bar-background-active` body, a 2 px `:bar-outline-active` outline,
   and a glow in its padding, while the other bar takes the inactive
   background, the 1 px `:bar-border` hairline, and no glow. With the
-  setting off, or with one output, every bar is inactive. Also covers
-  the theme elements and the cue table entry, the glow's falloff, the
-  surface padding that keeps the body and the reserved area in place,
-  the active underline on the padded body, and the cache of the
-  static layers: an equal spec reuses the layers, and a focus change
-  repaints them. Surface requests and text drawing are stubbed.
+  setting off, or with one output, every bar is inactive. Also covers:
+  - the theme elements and the cue table entry;
+  - the glow's falloff;
+  - the surface padding, which stays inside the band the bar reserves,
+    takes no pointer input, and leaves clicks and hover on the module
+    under the pointer;
+  - the unpadded surface requests and paint, which match the plain
+    rounded or full-strip bar, and the surfaces reopening on a pad
+    change;
+  - the active underline on the padded body;
+  - the cache of the static layers: an equal spec reuses the layers,
+    and a focus or glow strength change repaints them.
+
+  Surface requests and text drawing are stubbed.
 - `bench/render-timing.lisp` - not a suite: prints median render times
   for the bar, with and without the active-screen glow, and for a
-  float's shadow. Run it with
-  `sbcl --non-interactive --load tests/bench/render-timing.lisp`.
+  float's shadow. Run it against this checkout with
+  `CL_SOURCE_REGISTRY=$PWD//: sbcl --non-interactive --load tests/bench/render-timing.lisp`
+  from the repository root.
 - `module-sources.lisp` - named sources own what they register: a
   module's keybindings and window rules survive reload-config (#25),
   the :config source is replaced wholesale by re-reading the file,

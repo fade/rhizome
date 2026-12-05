@@ -5,11 +5,18 @@
 ;;; :bar-active, and, on a padded surface, a glow outside the body.
 ;;; Every other bar, every bar with the setting off, and the bar of a
 ;;; single output take the inactive background and the :bar-border
-;;; hairline, with no glow. Also covers the cache of the static layers
-;;; and the surface padding that holds the glow. Each property has a
-;;; control that fails without the change. Text drawing, surface
-;;; requests, and the snapshot are stubbed; pixels are drawn into
-;;; private buffers. No compositor and no bar process.
+;;; hairline, with no glow. Also covers:
+;;;   - the theme elements and the cue table entry;
+;;;   - the surface padding: inside the band the bar reserves, pointer
+;;;     input limited to the body, and pointer events mapped to body
+;;;     coordinates;
+;;;   - the unpadded path, whose surface requests and paint match the
+;;;     plain rounded or full-strip bar;
+;;;   - the cache of the static layers.
+;;; The cue table, the two bodies, the pad change, and the cache each
+;;; carry a control check. Text drawing, surface requests, and the
+;;; snapshot are stubbed; pixels are drawn into private buffers. No
+;;; compositor and no bar process.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -65,6 +72,26 @@ into :bar and the plist OTHER-GROUPS over the rest."
   (let ((p (as-pixel ptr width x y)))
     (list (ldb (byte 8 16) p) (ldb (byte 8 8) p) (ldb (byte 8 0) p))))
 
+(defun as-buffers-equal-p (a b count)
+  "True when the first COUNT pixels of buffers A and B are equal."
+  (loop for i below count
+        always (= (cffi:mem-aref a :uint32 i) (cffi:mem-aref b :uint32 i))))
+
+(defmacro with-as-stubs ((&rest bindings) &body body)
+  "Run BODY with each (NAME FUNCTION) of BINDINGS installed as NAME's
+function, restoring the previous definitions afterwards."
+  (let ((saved (gensym "SAVED")))
+    `(let ((,saved (list ,@(loop for (name) in bindings
+                                 collect `(cons ',name
+                                                (symbol-function ',name))))))
+       (unwind-protect
+            (progn
+              ,@(loop for (name function) in bindings
+                      collect `(setf (symbol-function ',name) ,function))
+              ,@body)
+         (loop for (name . function) in ,saved
+               do (setf (symbol-function name) function))))))
+
 ;;; --- Stubs ---
 
 (defparameter *as-two-heads*
@@ -79,6 +106,12 @@ into :bar and the plist OTHER-GROUPS over the rest."
 
 (defvar *as-snapshot* *as-two-heads*
   "What the stubbed bar-snapshot returns.")
+
+(defvar *as-commands* nil
+  "Shell commands the bar ran, newest first.")
+
+(setf (symbol-function 'bar-run-command)
+      (lambda (command) (push command *as-commands*)))
 
 (setf (symbol-function 'bar-snapshot) (lambda () *as-snapshot*)
       (symbol-function 'bar-draw-text)
@@ -144,6 +177,23 @@ no module draws."
     (as-rgb (gethash :shm-ptr ostate) (gethash :width ostate)
             (+ pad +as-width+ -40) (+ pad (floor +as-height+ 2)))))
 
+(defun as-pad-alpha-sum (ostate)
+  "The sum of the alpha bytes of OSTATE's pad pixels."
+  (let* ((pad (gethash :pad ostate))
+         (w (gethash :width ostate))
+         (h (gethash :height ostate))
+         (ptr (gethash :shm-ptr ostate)))
+    (loop for y below h
+          sum (loop for x below w
+                    when (or (< x pad) (>= x (- w pad))
+                             (< y pad) (>= y (- h pad)))
+                      sum (as-alpha ptr w x y)))))
+
+(defun as-window-top (margin height)
+  "The first row of the window area under a bar of HEIGHT with MARGIN:
+the margin above the bar, the bar, and the margin below it."
+  (+ (* 2 margin) height))
+
 ;;; --- Theme elements ---
 
 (as-case "elements"
@@ -156,14 +206,30 @@ no module draws."
          (theme-color :screen-active-edge) (theme-color :border-focused))
   (as-ok ":bar-outline-active follows :screen-active-edge"
          (theme-color :bar-outline-active) (theme-color :screen-active-edge))
-  (as-config '(:background-active "#444444" :background-inactive "#111111"))
-  (as-ok "(:bar :background-active) sets the active background"
+  (as-config nil '(:theme (:elements (:bar-background-active "#444444"
+                                      :bar-background-inactive "#111111"))))
+  (as-ok "a theme element sets the active background"
          (theme-color :bar-background-active) "#444444")
-  (as-ok "(:bar :background-inactive) sets the inactive background"
+  (as-ok "a theme element sets the inactive background"
          (theme-color :bar-background-inactive) "#111111")
+  (as-config '(:background-active "#444444" :background-inactive "#111111"))
+  (as-ok "(:bar :background-active) and (:bar :background-inactive) set nothing"
+         (list (theme-color :bar-background-active)
+               (theme-color :bar-background-inactive))
+         (list "#392e7a" (theme-color :bar-background)))
+  (as-ok "neither is reported as a colour key"
+         (deprecated-colour-keys-in
+          '(:bar (:background-active "#444444"
+                  :background-inactive "#111111")))
+         nil)
   (as-config '(:background "#222222"))
-  (as-ok "unset, the inactive background takes (:bar :background)"
+  (as-ok "the inactive background takes (:bar :background)"
          (theme-color :bar-background-inactive) "#222222")
+  (as-config nil '(:screens (:active-edge-color "#00ff00")))
+  (as-ok "(:screens :active-edge-color) sets :screen-active-edge"
+         (list (theme-color :screen-active-edge)
+               (theme-color :bar-outline-active))
+         '("#00ff00" "#00ff00"))
   (as-config nil '(:theme (:elements (:bar-outline-active "#ffcc00"))))
   (as-ok "a theme element sets :bar-outline-active"
          (theme-color :bar-outline-active) "#ffcc00"))
@@ -214,53 +280,205 @@ no module draws."
   (as-config)
   (as-ok "unset: no padding" (bar-glow-pad) 0)
   (as-config '(:active-screen t))
-  (as-ok "on: the surface is padded one px past the 8 px glow"
-         (bar-glow-pad) 9)
-  (as-config '(:active-screen t :active-glow-radius 30))
+  (as-ok "margin 8: a 7 px glow on a surface padded by 8"
+         (list (bar-glow-radius) (bar-glow-pad)) '(7 8))
+  (as-config '(:active-screen t :margin 20))
+  (as-ok "margin 20: the default 8 px glow, padded by 9"
+         (list (bar-glow-radius) (bar-glow-pad)) '(8 9))
+  (as-config '(:active-screen t :margin 20 :active-glow-radius 30))
   (as-ok "the radius is clamped to 12" (bar-glow-radius) 12)
-  (as-config '(:active-screen t :active-glow-radius 1))
+  (as-config '(:active-screen t :margin 20 :active-glow-radius 1))
   (as-ok "and to 4" (bar-glow-radius) 4)
+  (as-config '(:active-screen t :margin 4 :active-glow-radius 12))
+  (as-ok "margin 4: the radius is clamped to 3, the pad to the margin"
+         (list (bar-glow-radius) (bar-glow-pad)) '(3 4))
+  (as-config '(:active-screen t :margin 1))
+  (as-ok "margin 1: no glow and no padding"
+         (list (bar-glow-radius) (bar-glow-pad)) '(0 0))
+  (as-config '(:active-screen t :margin 0))
+  (as-ok "margin 0: no glow and no padding"
+         (list (bar-glow-radius) (bar-glow-pad)) '(0 0))
   (as-config '(:active-screen t :active-glow nil))
   (as-ok "(:bar :active-glow nil) turns the glow and its padding off"
          (bar-glow-pad) 0)
   (as-config '(:active-screen t))
   (as-ok "the padding is part of the bar geometry"
-         (third (bar-geometry)) 9)
+         (third (bar-geometry)) 8)
   (multiple-value-bind (side surface-height zone)
-      (bar-surface-geometry 34 8 9)
-    (as-ok "the surface grows by the pad on every side" surface-height 52)
+      (bar-surface-geometry 34 8 8)
+    (as-ok "the surface grows by the pad on every side" surface-height 50)
     (as-ok "the body keeps its place: side margin + pad = margin"
-           (+ side 9) 8)
+           (+ side 8) 8)
     (as-ok "the reserved area is unchanged: top margin + zone = 3 margins + height"
            (+ side zone) (+ (* 3 8) 34)))
   (multiple-value-bind (side surface-height zone)
       (bar-surface-geometry 34 8 0)
-    (as-ok "unpadded, the requests are the ones the bar always sent"
+    (as-ok "unpadded: side margin 8, height 34, zone 50"
            (list side surface-height zone) (list 8 34 (+ 16 34))))
   (let ((ostate (make-hash-table)))
     (setf (gethash :pad ostate) 9)
-    (as-ok "a pointer at surface x 20 is body x 11" (bar-body-x ostate 20) 11))
-  (let ((ostate (make-hash-table)))
-    (setf (gethash :pad ostate) 9)
-    (let ((real-ack (symbol-function 'rwm:zwlr-layer-surface-v1.ack-configure))
-          (real-shm (symbol-function 'bar-ensure-shm))
-          (real-render (symbol-function 'bar-render)))
+    (as-ok "a pointer at surface x 20 is body x 11" (bar-body-x ostate 20) 11)))
+
+(as-case "padding stays in the band"
+  (dolist (case '((nil 8 "the default margin and radius")
+                  ((:active-glow-radius 12) 8 "radius 12, margin 8")
+                  ((:active-glow-radius 12 :margin 4) 4 "radius 12, margin 4")
+                  ((:margin 0) 0 "margin 0")))
+    (destructuring-bind (overrides margin label) case
+      (as-config (append '(:active-screen t) overrides))
+      (multiple-value-bind (side surface-height zone)
+          (bar-surface-geometry 34 margin (bar-glow-pad))
+        (declare (ignore zone))
+        (as-ok (format nil "~A: the surface ends above the window area" label)
+               (<= (+ side surface-height) (as-window-top margin 34))
+               t)
+        (as-ok (format nil "~A: no margin is negative" label)
+               (>= side 0)
+               t)))))
+
+(as-case "configure and input region"
+  (let ((ostate (make-hash-table))
+        (regions '())
+        (input nil))
+    (setf (gethash :pad ostate) 8
+          (gethash :surface ostate) :bar-surface
+          (gethash :compositor ostate) :compositor)
+    (as-config '(:active-screen t))
+    (with-as-stubs
+        ((rwm:zwlr-layer-surface-v1.ack-configure
+          (lambda (&rest args) (declare (ignore args)) nil))
+         (bar-ensure-shm (lambda (&rest args) (declare (ignore args)) t))
+         (bar-render (lambda (&rest args) (declare (ignore args)) nil))
+         (wl:wl-compositor.create-region
+          (lambda (compositor) (declare (ignore compositor)) :region))
+         (wl:wl-region.add
+          (lambda (region x y w h)
+            (declare (ignore region))
+            (push (list x y w h) regions)))
+         (wl:wl-surface.set-input-region
+          (lambda (surface region) (setf input (list surface region))))
+         (wl:wl-region.destroy
+          (lambda (region) (declare (ignore region)) nil)))
+      (bar-layer-surface-handler ostate :layer :configure (list 1 1920 0)))
+    (as-ok "a configure sizes the surface as the body plus its pad"
+           (list (gethash :width ostate) (gethash :height ostate))
+           '(1920 50))
+    (as-ok "the pointer input region is the body only"
+           regions '((8 8 1904 34)))
+    (as-ok "and it is set on the bar's surface"
+           input '(:bar-surface :region))))
+
+(as-case "surface requests"
+  (let ((margins nil) (zone nil) (size nil))
+    (flet ((open-one ()
+             (let ((state (make-hash-table))
+                   (output (make-symbol "OUTPUT")))
+               (setf (gethash :compositor state) :compositor
+                     (gethash :layer-shell state) :layer-shell
+                     (gethash :shm state) :shm)
+               (let ((ostate (bar-open-surface state output)))
+                 (remhash output *bar-output-states*)
+                 (remhash (gethash :surface ostate) *bar-surface-states*)
+                 ostate))))
+      (with-as-stubs
+          ((wl:wl-compositor.create-surface
+            (lambda (&rest args) (declare (ignore args))
+              (make-symbol "SURFACE")))
+           (rwm:zwlr-layer-shell-v1.get-layer-surface
+            (lambda (&rest args) (declare (ignore args))
+              (make-instance 'wl:wl-proxy)))
+           (rwm:zwlr-layer-surface-v1.set-anchor
+            (lambda (&rest args) (declare (ignore args)) nil))
+           (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity
+            (lambda (&rest args) (declare (ignore args)) nil))
+           (rwm:zwlr-layer-surface-v1.set-margin
+            (lambda (surface top right bottom left)
+              (declare (ignore surface))
+              (setf margins (list top right bottom left))))
+           (rwm:zwlr-layer-surface-v1.set-exclusive-zone
+            (lambda (surface value) (declare (ignore surface))
+              (setf zone value)))
+           (rwm:zwlr-layer-surface-v1.set-size
+            (lambda (surface w h) (declare (ignore surface))
+              (setf size (list w h)))))
+        (as-config '(:active-screen nil))
+        (let ((ostate (open-one)))
+          (as-ok "active screen off: the unpadded requests"
+                 (list margins zone size (gethash :pad ostate)
+                       (gethash :height ostate))
+                 '((8 8 0 8) 50 (0 34) 0 34)))
+        (as-config '(:active-screen t))
+        (let ((ostate (open-one)))
+          (as-ok "active screen on: the body keeps its place, the zone its end"
+                 (list margins zone size (gethash :pad ostate)
+                       (gethash :height ostate))
+                 '((0 0 0 0) 58 (0 50) 8 50)))))))
+
+(as-case "a pad change reopens the surfaces"
+  (let ((closed 0) (opened 0)
+        (ostate (make-hash-table)))
+    (setf (gethash :output ostate) :output)
+    (flet ((settings (bar-overrides)
+             (list :bar (merge-plist *as-bar* bar-overrides)
+                   :modules (getf *config* :modules)
+                   :theme (getf *config* :theme))))
+      (as-config)
+      (with-as-stubs
+          ((bar-close-surface (lambda (o) (declare (ignore o)) (incf closed)))
+           (bar-open-surface (lambda (s o) (declare (ignore s o)) (incf opened)))
+           (font-apply-config (lambda () nil)))
+        (let ((*bar-output-states* (make-hash-table))
+              (*bar-applied-settings* nil))
+          (setf (gethash :output *bar-output-states*) ostate)
+          (bar-adopt-settings :state (settings '(:active-screen nil)))
+          (setf closed 0 opened 0)
+          (bar-adopt-settings :state (settings '(:active-screen nil
+                                                 :opacity 0.5)))
+          (as-ok "control: a change that keeps the pad reopens nothing"
+                 (list closed opened) '(0 0))
+          (bar-adopt-settings :state (settings '(:active-screen t
+                                                 :opacity 0.5)))
+          (as-ok "turning the active screen on reopens every surface"
+                 (list closed opened) '(1 1))
+          (setf closed 0 opened 0)
+          (bar-adopt-settings :state (settings '(:active-screen t
+                                                 :opacity 0.5
+                                                 :active-glow nil)))
+          (as-ok "turning the glow off reopens every surface"
+                 (list closed opened) '(1 1)))))
+    (as-config)))
+
+;;; --- The unpadded path ---
+
+(as-case "active screen off paints the unpadded bar"
+  (dolist (radius '(10 0))
+    (as-config (list :active-screen nil :corner-radius radius :opacity 0.9))
+    (let* ((w 400) (h 34)
+           (static (cffi:foreign-alloc :uint32 :count (* w h)
+                                               :initial-element 0))
+           (classic (cffi:foreign-alloc :uint32 :count (* w h)
+                                                :initial-element 0)))
       (unwind-protect
            (progn
-             (setf (symbol-function 'rwm:zwlr-layer-surface-v1.ack-configure)
-                   (lambda (&rest args) (declare (ignore args)) nil)
-                   (symbol-function 'bar-ensure-shm)
-                   (lambda (&rest args) (declare (ignore args)) t)
-                   (symbol-function 'bar-render)
-                   (lambda (&rest args) (declare (ignore args)) nil))
-             (bar-layer-surface-handler ostate :layer :configure
-                                        (list 1 1920 0))
-             (as-ok "a configure sizes the surface as the body plus its pad"
-                    (gethash :height ostate) 52))
-        (setf (symbol-function 'rwm:zwlr-layer-surface-v1.ack-configure)
-              real-ack
-              (symbol-function 'bar-ensure-shm) real-shm
-              (symbol-function 'bar-render) real-render)))))
+             (bar-paint-static static (bar-static-spec w h 0 nil))
+             (multiple-value-bind (r g b) (theme-rgb :bar-background)
+               (if (plusp radius)
+                   (multiple-value-bind (br bg bb) (theme-rgb :bar-border)
+                     (paint-rounded-surface classic w h r g b
+                                            :alpha (bar-surface-alpha)
+                                            :radius radius
+                                            :border-r br :border-g bg
+                                            :border-b bb))
+                   (bar-clear classic w h r g b)))
+             (as-ok (format nil "radius ~D: the static paint equals the ~A"
+                            radius (if (plusp radius)
+                                       "rounded surface paint"
+                                       "full-strip clear"))
+                    (as-buffers-equal-p static classic (* w h))
+                    t))
+        (cffi:foreign-free static)
+        (cffi:foreign-free classic))))
+  (as-config))
 
 ;;; --- Rendered bars ---
 
@@ -311,16 +529,12 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
            (let* ((pad (gethash :pad focused))
                   (w (gethash :width focused))
                   (y (+ pad +as-height+ -1)))
-             (as-ok "the active underline still runs along the focused body's bottom row"
+             (as-ok "the active underline runs along the focused body's bottom row"
                     (as-pixel (gethash :shm-ptr focused) w
                               (+ pad +as-width+ -40) y)
                     (multiple-value-bind (r g b)
                         (theme-rgb :bar-active-underline)
-                      (make-argb r g b)))
-             (as-ok "hitboxes are in body coordinates"
-                    (every (lambda (hb) (< (third hb) +as-width+))
-                           (gethash :hitboxes focused))
-                    t)))
+                      (make-argb r g b)))))
       (as-free focused)
       (as-free other))))
 
@@ -362,10 +576,69 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
       (as-free focused)
       (as-free other))))
 
+(as-case "a bar with no buffer"
+  (let ((ostate (make-hash-table)))
+    (setf (gethash :registry-name ostate) 10)
+    (as-ok "renders nothing and signals nothing before its first configure"
+           (handler-case (progn (bar-render ostate) :rendered-nothing)
+             (error (e) (princ-to-string e)))
+           :rendered-nothing)))
+
+;;; --- Pointer on a padded bar ---
+
+(as-case "pointer on a padded bar"
+  (as-config '(:active-screen t
+               :modules (:left (:workspaces) :center () :right (:clock)))
+             '(:modules (:clock (:format "%Y" :on-click "clock-click"))))
+  (setf *as-snapshot* *as-two-heads*)
+  (let* ((pad (bar-glow-pad))
+         (padded (as-ostate 10 pad))
+         (plain (as-ostate 10 0)))
+    (unwind-protect
+         (progn
+           (bar-render plain)
+           (bar-render padded)
+           (as-ok "the padded bar has a pad" (plusp pad) t)
+           (as-ok "padded and unpadded bars give the same hitboxes"
+                  (equal (gethash :hitboxes padded) (gethash :hitboxes plain))
+                  t)
+           (let* ((clock (find :clock (gethash :hitboxes padded) :key #'first))
+                  (last-x (1- (third clock))))
+             (as-ok "the clock's hitbox ends inside the body"
+                    (<= (third clock) +as-width+) t)
+             (setf (gethash 10 *bar-surface-states*) padded)
+             ;; surface x of the clock's last body column: a hit only
+             ;; when the pad is subtracted
+             (bar-pointer-event :enter (list 1 10 (+ pad last-x) 20))
+             (as-ok "entering over the clock's last column finds the clock"
+                    (list *bar-pointer-x* (bar-module-at *bar-pointer-x*))
+                    (list last-x :clock))
+             (bar-pointer-event :motion (list 2 (+ pad last-x 0.4) 20))
+             (as-ok "motion maps to the same body column"
+                    (bar-module-at *bar-pointer-x*) :clock)
+             (bar-render padded)
+             (as-ok "the hover veil is keyed to the clock on that bar"
+                    (bar-hover-key) (list padded :clock))
+             (setf *as-commands* nil)
+             (bar-pointer-event :button (list 3 4 272 :pressed))
+             (as-ok "a click there runs the clock's command"
+                    *as-commands* '("clock-click"))
+             (bar-pointer-event :motion (list 5 (1- pad) 20))
+             (setf *as-commands* nil)
+             (bar-pointer-event :button (list 6 7 272 :pressed))
+             (as-ok "a click in the left pad runs nothing"
+                    (list (bar-module-at *bar-pointer-x*) *as-commands*)
+                    '(nil nil))))
+      (remhash 10 *bar-surface-states*)
+      (setf *bar-pointer-ostate* nil
+            *bar-pointer-x* nil)
+      (as-free padded)
+      (as-free plain))))
+
 ;;; --- Glow shape ---
 
 (as-case "glow shape"
-  (as-config '(:active-screen t))
+  (as-config '(:active-screen t :margin 20))
   (let* ((pad (bar-glow-pad))
          (w (+ 200 (* 2 pad))) (h (+ 34 (* 2 pad)))
          (ptr (cffi:foreign-alloc :uint32 :count (* w h) :initial-element 0)))
@@ -417,6 +690,16 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
                     (- *rounded-rect-distance-calls* before) 0)
              (as-ok "bar-static-layer returns the cached layers for an equal spec"
                     (eq (bar-static-layer bar (copy-tree spec)) layers) t))
+           ;; a stronger glow
+           (let ((dim (as-pad-alpha-sum bar))
+                 (before *rounded-rect-distance-calls*))
+             (let ((*bar-glow-strength* 0.8))
+               (bar-render bar))
+             (as-ok "a glow strength change repaints a stronger glow"
+                    (list (> (- *rounded-rect-distance-calls* before) 0)
+                          (> (as-pad-alpha-sum bar) dim))
+                    '(t t))
+             (bar-render bar))
            ;; focus moves to the other output
            (setf *as-snapshot* (list* :focused-output 11 *as-two-heads*))
            (let ((before *rounded-rect-distance-calls*))

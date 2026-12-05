@@ -59,11 +59,9 @@ The status bar.
 | =:opacity=           | number  | =0.9=               | live        | Opacity from 0.0 to 1.0 of the bar, the message window, and the prompts.                                                         |
 | =:active-screen=     | boolean | =nil= (unset)       | live        | With more than one output, light the focused output's bar: the active background, a 2 px outline, and a glow.                  |
 | =:active-glow=       | boolean | =t= (unset)         | live        | With =:active-screen=, draw the glow in the =:bar-outline-active= colour around the focused output's bar. =nil= drops it.     |
-| =:active-glow-radius= | pixels | =8= (unset)         | live        | How far the glow reaches past the bar, from 4 to 12.                                                                             |
+| =:active-glow-radius= | pixels | =8= (unset)         | live        | How far the glow reaches past the bar, from 4 to 12 and at most =:margin= less 1; a margin of 0 or 1 leaves no glow.               |
 | =:interval=          | seconds | =0.15=              | bar restart | How often the bar checks its modules for changes. The bar redraws only when a module's text changes.                             |
 | =:background=        | colour  | ="#1a1b26"=         | live        | Background of the bar, the message window, and the prompts.                                                                      |
-| =:background-active= | colour  | ="#392e7a"= (unset) | live        | With =:active-screen=, background of the focused output's bar; the =:bar-background-active= element.                            |
-| =:background-inactive= | colour | =:background= (unset) | live    | With =:active-screen=, background of every other bar; the =:bar-background-inactive= element.                                    |
 | =:foreground=        | colour  | ="#c0caf5"=         | live        | Default text colour; occupied workspace numbers.                                                                                 |
 | =:accent=            | colour  | ="#7aa2f7"=         | live        | Current workspace pill, the clock's time, the hover highlight, and the border of the message window and prompts.                 |
 | =:muted=             | colour  | ="#565f89"=         | live        | Empty workspace numbers and the clock's date.                                                                                    |

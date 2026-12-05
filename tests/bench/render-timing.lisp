@@ -87,8 +87,8 @@ revision without it."
     (timing-bar width height (funcall 'bar-glow-pad) 10)))
 
 (defun timing-shadow ()
-  "(MS WIDTH HEIGHT) for one shadow redraw of an 800x600 float at the
-revision's default band."
+  "(MS WIDTH HEIGHT) for one shadow redraw of an 800x600 float with a
+16 px band."
   (let* ((band 16) (w (+ 800 (* 2 band))) (h (+ 600 (* 2 band)))
          (ptr (cffi:foreign-alloc :uint32 :count (* w h))))
     (unwind-protect
