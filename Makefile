@@ -73,7 +73,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              bar-pointer-routing \
              keyboard-output \
              bar-adoption-build \
-             stall-watchdog
+             stall-watchdog \
+             workspace-number-output
 
 .PHONY: all build test install docs clean help
 
