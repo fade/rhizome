@@ -27,11 +27,13 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              theme-roles \
              keymap-layers key-sequences key-grabs key-names shm-buffers modules bar-adoption network-menu bar-reserved-per-output \
              module-sources output-rules-by-name output-hotplug find-output-pointer border-colours \
+             connector-match \
              ipc-socket-path ipc-command-args example-config layout-rule-frames \
              compositor-loss launch-directory bar-launch-core \
              multi-head output-focus ribbon-clip fullscreen-toggle frame-adoption bindings-overridable frame-outline titlebars xdg-paths bar-system-modules fselect colon-command \
              mouse-focus \
              config-merge \
+             layout-move-workspaces \
              theme-live \
              theme-cues \
              theme-pack \
