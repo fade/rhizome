@@ -41,6 +41,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              ipc-reply-printing \
              ipc-reply-frame-tree \
              frame-cycling \
+             frame-cycling-heads \
              stumpwm-aliases \
              ipc-client-lifecycle ipc-reply-framing ipc-request-decoding ipc-slow-client \
              frame-cycle-skip-empty \
