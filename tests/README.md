@@ -214,6 +214,14 @@ stubbed river requests. Run with:
   clears focus), moving a window across outputs (frame left behind
   and pruned, adoption on the target, float offsets), and IPC
   commands acting on the current output.
+- `layout-move-workspaces.lisp` - per-screen workspace counts across
+  a layout move that swaps two outputs of different sizes: with
+  `(:workspaces (:count 4 :screens (("DVI-D-1" :count 9))))`, no
+  window leaves DVI-D-1's workspaces 5 to 9 whichever half of the move
+  arrives first, a lower count configured mid-move is fitted once
+  every output is named, a fit deferred by an unplug's done runs when
+  the output is removed, and without output-management heads a count
+  still fits at once.
 - `keyboard-output.lisp` - keyboard commands and new windows act on
   the output holding keyboard focus, whatever the pointer rests on:
   focusing a frame (an empty one included) and a workspace switch
@@ -348,6 +356,27 @@ stubbed river requests. Run with:
 - `output-hotplug.lisp` - P4: output removal migrates its windows
   to a survivor (workspace numbers kept), the dead output's frame
   trees drop, and removing the last output does not crash.
+- `display-layout.lisp` - the `(:displays (:layout ...))` output
+  layout: relative placement against heads of different sizes,
+  normalization to a 0,0 origin, explicit positions, mode and scale
+  overrides (a fractional scale placing at the truncated width),
+  matching by connector name ignoring case or by description, heads
+  named but absent, heads present but not named, the no-op when the
+  layout already holds, the log lines, each configuration destroyed
+  once answered, the automatic apply on the output manager's done
+  event, the layout sent again after a cancellation, a done skipped
+  while pending, or a layout configured while pending, the bound on
+  retries when the compositor always rejects or cancels, config reload,
+  and the display-layout command. The last cases send a two-head
+  configure form and follow the compositor's answer until HDMI-A-1
+  sits left of DVI-D-1.
+- `connector-match.lisp` - which output-management head names a
+  river output: enabled, at the output's position, and of its logical
+  size where both are known (scale, fractional scale, and quarter
+  turns included). While a layout move is half delivered, an output
+  at a head of another size takes no connector name rather than that
+  head's, and per-screen workspace counts do not cross over between
+  outputs of different sizes.
 - `window-rules-reload.lisp` - window rules across real reloads of a
   throwaway config file and module: each reload leaves one copy of a
   source's rules, a rule removed from the file is gone, a changed rule
