@@ -49,6 +49,8 @@ offers it (or after the manager says finished).")
     (:done
      (destructuring-bind (serial) args
        (setf *display-serial* serial)
+       ;; A new or changed head set takes the configured layout
+       (display-layout-on-done)
        ;; Connector names are known now: per-screen workspace
        ;; counts from (:workspaces :screens) apply
        (when (fboundp 'reconcile-workspace-counts)
@@ -184,3 +186,398 @@ override. Returns T when the apply was sent."
               conf-head scale)))))
     (rwm:zwlr-output-configuration-v1.apply config)
     t))
+
+;;; --- Output layout from config ---
+;;;
+;;; (:displays (:layout SPECS)) positions heads declaratively. Each
+;;; spec is (KEY . OPTIONS); KEY matches a head's connector name, or
+;;; failing that a substring of its description, ignoring case.
+;;; OPTIONS:
+;;;   :position (X Y)    explicit position
+;;;   :primary T         anchor at 0,0 for relative placement
+;;;   :left-of KEY, :right-of KEY, :above KEY, :below KEY
+;;;   :mode "WxH" or "WxH@HZ", :scale N
+;;; "Primary" names only the anchor of relative placement: river has
+;;; no primary output. Heads placed from :position or :primary are
+;;; shifted together so their minimum x and y are 0. A head placed
+;;; against an unnamed head is placed against its current position
+;;; and is not shifted.
+
+(defvar *display-layout-pending* nil
+  "True while a configuration sent by DISPLAY-APPLY-LAYOUT awaits
+river's succeeded, failed, or cancelled event.")
+
+(defvar *display-layout-retry* nil
+  "True when a done or an apply arrived while a layout was pending: the
+answer to the pending configuration lays out the heads again.")
+
+(defparameter *display-layout-retry-limit* 2
+  "Automatic retries DISPLAY-LAYOUT-ANSWERED sends in a row before it
+stops. A done with a new head set, a config reload, or the
+display-layout command starts a new count.")
+
+(defvar *display-layout-retries* 0
+  "Automatic retries sent since the last apply that was not one.")
+
+(defvar *display-layout-retrying* nil
+  "True while DISPLAY-LAYOUT-ANSWERED sends an automatic retry. Any
+other call to DISPLAY-APPLY-LAYOUT resets *DISPLAY-LAYOUT-RETRIES*.")
+
+(defvar *display-layout-sent* nil
+  "(HEAD-SET . SPECS) of the layout configuration last sent: the head
+set as DISPLAY-HEAD-SET returned it, and the layout specs.")
+
+(defvar *display-layout-failed* nil
+  "(HEAD-SET . SPECS) of the last layout configuration the compositor
+rejected, or NIL. No automatic retry sends this layout for this head
+set again; a success clears it.")
+
+(defvar *display-head-set* nil
+  "The head set seen at the last done the layout handled, as
+DISPLAY-HEAD-SET returns it. NIL before the first done.")
+
+(defvar *display-layout-absent-keys* nil
+  "The layout keys that matched no head when absent heads were last
+logged, in spec order.")
+
+(defun display-head-set ()
+  "The current heads as (name . enabled-p) pairs, ordered by name."
+  (mapcar (lambda (state)
+            (cons (getf state :name) (and (getf state :enabled) t)))
+          (display-heads)))
+
+(defun display-parse-mode (string)
+  "Parse \"WxH\" or \"WxH@HZ\". Return (values width height hz), HZ
+rounded to an integer or NIL when absent; NIL when STRING is
+malformed."
+  (when (stringp string)
+    (ppcre:register-groups-bind ((#'parse-integer width height) hz)
+        ("^\\s*(\\d+)x(\\d+)(?:@(\\d+(?:\\.\\d*)?))?\\s*$" string)
+      (values width height
+              (and hz (round (let ((*read-eval* nil))
+                               (read-from-string hz))))))))
+
+(defun display-find-mode (state string)
+  "The mode of head STATE named by STRING (see DISPLAY-PARSE-MODE),
+the highest refresh when several match, or NIL."
+  (multiple-value-bind (width height hz) (display-parse-mode string)
+    (when width
+      (let ((matches
+              (remove-if-not
+               (lambda (mode)
+                 (let ((info (gethash mode *display-modes*)))
+                   (and info
+                        (eql (getf info :width) width)
+                        (eql (getf info :height) height)
+                        (or (null hz)
+                            (and (getf info :refresh)
+                                 (= hz (round (getf info :refresh) 1000)))))))
+               (getf state :modes))))
+        (first (sort matches #'>
+                     :key (lambda (mode)
+                            (or (getf (gethash mode *display-modes*)
+                                      :refresh)
+                                0))))))))
+
+(defun display-layout-key= (a b)
+  "Whether layout keys A and B name the same head: STRING-EQUAL for
+two strings, EQUAL otherwise."
+  (if (and (stringp a) (stringp b))
+      (string-equal a b)
+      (equal a b)))
+
+(defun display-layout-match (key states)
+  "The state in STATES whose name is KEY ignoring case, else the first
+whose description contains KEY ignoring case, else NIL."
+  (or (find key states :key (lambda (state) (getf state :name))
+                       :test #'display-layout-key=)
+      (find-if (lambda (state)
+                 (let ((description (getf state :description)))
+                   (and (stringp key) (stringp description)
+                        (search key description :test #'char-equal))))
+               states)))
+
+(defun display-resolve-layout (specs states)
+  "Resolve layout SPECS against the enabled head STATES. Return one
+plist per placed spec, in spec order:
+  :state  the head's state plist
+  :x :y   the resolved position
+  :mode   the mode to set (the override, else the current mode)
+  :scale  the scale to set (the override, else the current scale)
+A spec whose head is absent, or whose relation names an absent head,
+is left out, and its head keeps its position."
+  (let* ((states (remove-if-not (lambda (state) (getf state :enabled))
+                                states))
+         (entries
+           (let ((free states))
+             (loop for spec in specs
+                   for key = (and (consp spec) (first spec))
+                   for state = (and key (display-layout-match key free))
+                   when state
+                     do (setf free (remove state free))
+                     and collect
+                         (let* ((options (rest spec))
+                                (wanted (getf options :mode))
+                                (mode (and wanted
+                                           (display-find-mode state wanted))))
+                           (when (and wanted (null mode))
+                             (format t "~&; Rhizome: display layout: ~A has no mode ~A; keeping ~A~%"
+                                     (getf state :name) wanted
+                                     (display-mode-label
+                                      (getf state :current-mode))))
+                           (list :key key :state state :options options
+                                 :mode (or mode (getf state :current-mode))
+                                 :scale (or (getf options :scale)
+                                            (getf state :scale)
+                                            1))))))
+         ;; state -> (x y kind); kind :free is normalized, :fixed is not
+         (placed (make-hash-table :test 'eq)))
+    (labels ((size (entry)
+               (display-logical-size (getf entry :mode) (getf entry :scale)
+                                     (getf (getf entry :state) :transform)))
+             (entry-for (state)
+               (find state entries :key (lambda (e) (getf e :state))))
+             (relation (entry)
+               (loop for (rel target) on (getf entry :options) by #'cddr
+                     when (member rel '(:left-of :right-of :above :below))
+                       return (list rel target)))
+             (target-state (key)
+               (let ((entry (find key entries
+                                  :key (lambda (e) (getf e :key))
+                                  :test #'display-layout-key=)))
+                 (if entry
+                     (getf entry :state)
+                     (display-layout-match key states))))
+             (target-place (state)
+               (or (gethash state placed)
+                   (unless (entry-for state)
+                     ;; an unnamed head stays where it is
+                     (let ((pos (getf state :position)))
+                       (list (or (car pos) 0) (or (cdr pos) 0) :fixed)))))
+             (target-size (state)
+               (let ((entry (entry-for state)))
+                 (if entry
+                     (size entry)
+                     (display-logical-size (getf state :current-mode)
+                                           (getf state :scale)
+                                           (getf state :transform))))))
+      ;; Seeds: explicit positions, the anchor, and specs with no
+      ;; placement of their own (they keep their current position)
+      (dolist (entry entries)
+        (let ((options (getf entry :options))
+              (state (getf entry :state)))
+          (cond ((getf options :position)
+                 (destructuring-bind (x y) (getf options :position)
+                   (setf (gethash state placed) (list x y :free))))
+                ((getf options :primary)
+                 (setf (gethash state placed) (list 0 0 :free)))
+                ((null (relation entry))
+                 (let ((pos (getf state :position)))
+                   (setf (gethash state placed)
+                         (list (or (car pos) 0) (or (cdr pos) 0) :fixed)))))))
+      ;; Relations, until no more resolve
+      (loop for progress = nil
+            do (dolist (entry entries)
+                 (let ((state (getf entry :state)))
+                   (unless (gethash state placed)
+                     (destructuring-bind (rel key) (relation entry)
+                       (let* ((target (target-state key))
+                              (place (and target (not (eq target state))
+                                          (target-place target))))
+                         (when place
+                           (destructuring-bind (tx ty kind) place
+                             (multiple-value-bind (w h) (size entry)
+                               (multiple-value-bind (tw th) (target-size target)
+                                 (setf (gethash state placed)
+                                       (ecase rel
+                                         (:left-of (list (- tx w) ty kind))
+                                         (:right-of (list (+ tx tw) ty kind))
+                                         (:above (list tx (- ty h) kind))
+                                         (:below (list tx (+ ty th) kind)))
+                                       progress t))))))))))
+            while progress)
+      ;; Normalize the free group to a 0,0 origin
+      (let ((free (loop for place being the hash-values of placed
+                        when (eq (third place) :free)
+                          collect place)))
+        (when free
+          (let ((dx (reduce #'min free :key #'first))
+                (dy (reduce #'min free :key #'second)))
+            (dolist (place free)
+              (decf (first place) dx)
+              (decf (second place) dy)))))
+      (loop for entry in entries
+            for place = (gethash (getf entry :state) placed)
+            when place
+              collect (list :state (getf entry :state)
+                            :x (first place) :y (second place)
+                            :mode (getf entry :mode)
+                            :scale (getf entry :scale))))))
+
+(defun display-layout-holds-p (plan)
+  "Whether every head in PLAN already has its planned position, mode,
+and scale."
+  (every (lambda (item)
+           (let* ((state (getf item :state))
+                  (pos (getf state :position)))
+             (and (equal pos (cons (getf item :x) (getf item :y)))
+                  (eq (getf item :mode) (getf state :current-mode))
+                  (let ((scale (getf state :scale)))
+                    (and scale (= (getf item :scale) scale))))))
+         plan))
+
+(defun display-layout-summary (plan)
+  "\"NAME X,Y\" for each head in PLAN, space separated."
+  (format nil "~{~A~^ ~}"
+          (mapcar (lambda (item)
+                    (format nil "~A ~D,~D" (getf (getf item :state) :name)
+                            (getf item :x) (getf item :y)))
+                  plan)))
+
+(defun display-send-layout (plan)
+  "Send one configuration: heads in PLAN take their planned position,
+mode, and scale; every other enabled head is restated as it is, and a
+disabled head stays disabled. Sets *DISPLAY-LAYOUT-PENDING*. River's
+answer goes to DISPLAY-LAYOUT-ANSWERED."
+  (let* ((serial *display-serial*)
+         (config (rwm:zwlr-output-manager-v1.create-configuration
+                  *output-manager* serial))
+         (summary (display-layout-summary plan)))
+    (push (lambda (event-name &rest args)
+            (declare (ignore args))
+            (when (member event-name '(:succeeded :failed :cancelled))
+              (display-layout-answered event-name config serial summary)))
+          (wl:wl-proxy-hooks config))
+    (dolist (state (display-heads))
+      (let ((head (getf state :head))
+            (item (find (getf state :head) plan
+                        :key (lambda (item) (getf (getf item :state) :head)))))
+        (if (not (getf state :enabled))
+            (rwm:zwlr-output-configuration-v1.disable-head config head)
+            (let ((conf-head (rwm:zwlr-output-configuration-v1.enable-head
+                              config head))
+                  (mode (if item (getf item :mode) (getf state :current-mode)))
+                  (scale (if item (getf item :scale) (getf state :scale)))
+                  (pos (if item
+                           (cons (getf item :x) (getf item :y))
+                           (getf state :position))))
+              (when mode
+                (rwm:zwlr-output-configuration-head-v1.set-mode conf-head mode))
+              (when scale
+                (rwm:zwlr-output-configuration-head-v1.set-scale conf-head scale))
+              (when pos
+                (rwm:zwlr-output-configuration-head-v1.set-position
+                 conf-head (car pos) (cdr pos)))))))
+    (rwm:zwlr-output-configuration-v1.apply config)
+    (setf *display-layout-pending* t)))
+
+(defun display-layout-answered (outcome config serial summary)
+  "Handle river's OUTCOME (:succeeded, :failed, or :cancelled) for
+CONFIG, a layout configuration sent with SERIAL that placed SUMMARY.
+Logs one line, destroys CONFIG and drops its hooks, and clears
+*DISPLAY-LAYOUT-PENDING*. A failure records the layout and head set in
+*DISPLAY-LAYOUT-FAILED*; a success clears that record.
+
+Sends an automatic retry against the current serial when
+*DISPLAY-LAYOUT-RETRY* is set, or when OUTCOME is :cancelled and a
+newer done has arrived since SERIAL, unless:
+  - the current layout and head set are the ones that failed, or
+  - *DISPLAY-LAYOUT-RETRY-LIMIT* retries were sent in a row.
+Either refusal logs one line. Errors in the retry are logged."
+  (format t (ecase outcome
+              (:succeeded "~&; Rhizome: display layout applied: ~A~%")
+              (:failed "~&; Rhizome: display layout rejected by the compositor: ~A~%")
+              (:cancelled "~&; Rhizome: display layout cancelled (heads changed): ~A~%"))
+          summary)
+  (setf (wl:wl-proxy-hooks config) nil)
+  (rwm:zwlr-output-configuration-v1.destroy config)
+  (setf *display-layout-pending* nil)
+  (case outcome
+    (:failed (setf *display-layout-failed* *display-layout-sent*))
+    (:succeeded (setf *display-layout-failed* nil)))
+  (when (or *display-layout-retry*
+            (and (eq outcome :cancelled)
+                 (not (eql serial *display-serial*))))
+    (setf *display-layout-retry* nil
+          *display-head-set* (display-head-set))
+    (cond ((equal (cons *display-head-set* (config-getf '(:displays) :layout))
+                  *display-layout-failed*)
+           (format t "~&; Rhizome: display layout not retried: rejected for these heads~%"))
+          ((>= *display-layout-retries* *display-layout-retry-limit*)
+           (format t "~&; Rhizome: display layout not retried: ~D retries in a row~%"
+                   *display-layout-retries*))
+          (t
+           (incf *display-layout-retries*)
+           (let ((*display-layout-retrying* t))
+             (handler-case (display-apply-layout)
+               (error (e)
+                 (format t "~&; Rhizome: display layout failed: ~A~%" e))))))))
+
+(defun display-layout-absent-keys (specs states)
+  "The keys SPECS names, as a head or as a relation target, that match
+no state in STATES (see DISPLAY-LAYOUT-MATCH). Spec order, no
+duplicates."
+  (let ((keys '()))
+    (dolist (spec specs)
+      (when (consp spec)
+        (pushnew (first spec) keys :test #'display-layout-key=)
+        (loop for (rel target) on (rest spec) by #'cddr
+              when (member rel '(:left-of :right-of :above :below))
+                do (pushnew target keys :test #'display-layout-key=))))
+    (remove-if (lambda (key) (display-layout-match key states))
+               (nreverse keys))))
+
+(defun display-note-absent-heads (specs states)
+  "Log one line for each key in SPECS that matches no head in STATES.
+Log only when that set of keys differs from the one last logged, so an
+unchanged layout applied again stays quiet."
+  (let ((absent (display-layout-absent-keys specs states)))
+    (unless (equal absent *display-layout-absent-keys*)
+      (setf *display-layout-absent-keys* absent)
+      (dolist (key absent)
+        (format t "~&; Rhizome: display layout: no head matches ~S~%" key)))))
+
+(defun display-apply-layout (&optional (specs (config-getf '(:displays) :layout)))
+  "Lay out the heads from SPECS, by default (:displays :layout).
+Return one of:
+  :applied     a configuration was sent
+  :unchanged   the layout already holds; nothing was sent
+  :pending     an earlier layout awaits river's answer; the heads are
+               laid out again when it arrives (*DISPLAY-LAYOUT-RETRY*)
+  :no-layout   SPECS is empty
+  :no-manager  the output manager is not bound
+Keys in SPECS that match no head are logged (see
+DISPLAY-NOTE-ABSENT-HEADS). Outside an automatic retry, resets
+*DISPLAY-LAYOUT-RETRIES*."
+  (unless *display-layout-retrying*
+    (setf *display-layout-retries* 0))
+  (cond ((null specs) :no-layout)
+        ((null *output-manager*) :no-manager)
+        (*display-layout-pending*
+         (setf *display-layout-retry* t)
+         :pending)
+        (t
+         (let ((heads (display-heads)))
+           (display-note-absent-heads specs heads)
+           (let ((plan (display-resolve-layout specs heads)))
+             (if (display-layout-holds-p plan)
+                 :unchanged
+                 (progn (setf *display-layout-sent*
+                              (cons (display-head-set) specs))
+                        (display-send-layout plan)
+                        :applied)))))))
+
+(defun display-layout-on-done ()
+  "Apply the configured layout when the head set differs from the one
+recorded at the last handled done, and record the new set. While a
+layout is pending, set *DISPLAY-LAYOUT-RETRY* instead: the answer to
+that layout lays out the heads again (see DISPLAY-LAYOUT-ANSWERED).
+Errors are logged, not signalled."
+  (if *display-layout-pending*
+      (setf *display-layout-retry* t)
+      (let ((heads (display-head-set)))
+        (unless (equal heads *display-head-set*)
+          (setf *display-head-set* heads)
+          (handler-case (display-apply-layout)
+            (error (e)
+              (format t "~&; Rhizome: display layout failed: ~A~%" e)))))))
