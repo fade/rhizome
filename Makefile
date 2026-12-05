@@ -71,7 +71,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              prefix-key-log \
              bar-pointer-routing \
              keyboard-output \
-             bar-adoption-build
+             bar-adoption-build \
+             stall-watchdog
 
 .PHONY: all build test install docs clean help
 

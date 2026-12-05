@@ -1493,6 +1493,74 @@ and hibernate the machine. All four use =systemctl=.
 For a trace of every protocol event, set =(:debug (:events t))=. The
 trace is large while windows animate.
 
+** Main-loop stalls
+
+While the window manager's main loop is busy, river can hold key
+events meant for other applications, so the release of a held key
+arrives late and the application's key repeat runs on. When one pass
+of the main loop runs longer than 500 ms without returning to wait
+for input, the window manager writes a =[stall]= report to
+=rhizome.log=: the time the stall began, a backtrace of the main
+thread, and, once the pass ends, the stall's total length. The first
+lines of a report on a stall inside a function named
+=DEMO-STALLED-HANDLER= read:
+
+#+begin_example
+; Rhizome [stall]: main loop busy since 2026-12-05T10:48:09.587Z, over 500 ms
+; Rhizome [stall]:   0: foreign function: clock_gettime
+; Rhizome [stall]:   1: foreign function: clock_gettime
+; Rhizome [stall]:   2: GET-INTERNAL-REAL-TIME
+; Rhizome [stall]:   3: DEMO-STALLED-HANDLER
+#+end_example
+
+The report ends with the stall's length:
+
+#+begin_example
+; Rhizome [stall]: main loop busy for 1200 ms since 2026-12-05T10:48:09.587Z
+#+end_example
+
+Frame 0 is where the main thread was when the report was taken, and
+each later frame is its caller. A =foreign function= or =foreign
+code= line is code outside Lisp, usually C. While the main thread is
+inside an assembler routine, or inside C code built without frame
+pointers, the function that called it can be missing from the
+backtrace.
+
+Waiting for input is a stall only when input is waiting and the main
+loop does not read it. When the compositor socket has had input
+pending for longer than the threshold while the main loop sits in
+its wait, the report starts with a different line and ends when the
+loop wakes:
+
+#+begin_example
+; Rhizome [stall]: main loop not reading pending input since 2026-12-05T10:48:11.291Z, over 500 ms
+; Rhizome [stall]: main loop read pending input after 900 ms since 2026-12-05T10:48:11.291Z
+#+end_example
+
+The backtrace lines between them are the same as for a busy stall.
+The time is when a watchdog check first found input pending.
+
+- =(:debug (:stall-ms 250))= :: Report stalls longer than 250 ms. The
+  default is 500; =nil= turns the reports off. A change applies
+  without a restart. Any other value turns the reports off and is
+  logged once, as =ignoring (:debug ...)=.
+- =backtrace unavailable= :: The main thread did not answer within
+  250 ms. When it was in a section that defers interrupts, the line
+  says so. The start and end lines are still written.
+- =backtrace not taken: the stall ended first= :: The stall ended
+  during the wait for the backtrace.
+- =over before a backtrace= :: The stall ended before a watchdog
+  check, ten a second, found it past the threshold. This one line
+  gives its length and start time.
+- =not resolved: a GC ran after capture= :: Garbage collection can
+  move code, so the frame's address is given instead of a name.
+- =watchdog woke ... ms late= :: The watchdog's own check came later
+  than the threshold allows, as when the whole process is stopped or
+  the machine is starved for CPU. Every thread stops in that case, so
+  the main loop's stall shows only here.
+- =watchdog not started= :: The window manager runs without stall
+  reports.
+
 ** Common problems
 
 - No bar appears :: Check that =sbcl= is on the =PATH= of the window
