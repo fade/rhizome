@@ -252,6 +252,22 @@ stubbed river requests. Run with:
   of cold-starting a fresh one: pgrep parsing, adoption in start-bar
   (extras reaped, nothing launched), adopted liveness in bar-alive-p,
   and the handover flag. All subprocess calls stubbed.
+- `stall-watchdog.lisp` - a main-loop pass longer than
+  `(:debug :stall-ms)` logs one `[stall]` report: a start line with
+  its start time, the main thread's backtrace naming the stalled
+  function, and an end line with its length. A main thread blocked in
+  its idle wait while input is pending gets the same report under its
+  own start and end lines. An idle wait with no input pending, a
+  normal loop, and `:stall-ms nil` log nothing; a malformed
+  `(:debug ...)` logs one line; a late watchdog wake logs one line.
+  The backtrace capture decompresses no debug info on the stalled
+  thread, with the caches emptied first, and leaves a blocking read,
+  poll, sleep, and Wayland read to complete with the right result.
+  With interrupts disabled the backtrace is reported unavailable; a
+  stall that ends during the wait says so; a stall no check caught
+  over the threshold gets one line. Two watched loops keep their own
+  watches, and a watchdog that fails to start leaves the loop running.
+  `run` marks its passes and waits only through the marked wait.
 - `network-menu.lisp` - the network configurator (a MODULE: the
   suite loads rhizome-net from the repo's modules/ directory the
   way a user loads it): nmcli terse-line
