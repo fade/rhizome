@@ -968,6 +968,41 @@ see the optional package list above. The user config file is
 =config.lisp= in the config directory; the bar process logs to
 =bar.log= in the cache directory (see [[Where rhizome keeps its files]]). MOD+B toggles the bar.
 
+*** Active screen
+
+With more than one output and =(:bar (:active-screen t))=, the bar of
+the output holding keyboard focus takes the active background and
+every other bar the inactive one, so the pair differs in lightness as
+well as hue. That bar also takes a 2 px outline in the
+=:bar-outline-active= colour, where every other rounded bar keeps its
+1 px =:bar-border= hairline, and a soft glow in the outline colour
+around its body, so the pair differs in shape too. An inactive bar
+with =:corner-radius 0= takes no outline. A focus change between
+outputs redraws both bars. Without the setting, or with one output,
+every bar takes the inactive background, and a rounded bar the
+hairline. The 2 px underline of =(:bar :active-underline)= is drawn
+either way.
+
+The glow reaches =(:bar :active-glow-radius)= px past the bar (8 by
+default, 4 to 12). The bar stays where it is; its surface grows to
+hold the glow. =(:bar (:active-glow nil))= keeps the background and
+the outline and drops the glow.
+
+#+begin_src lisp
+(rhizome:configure '(:bar (:active-screen t)))
+(rhizome:configure
+  '(:theme (:elements (:bar-background-active "#392e7a"      ; focused output's bar
+                       :bar-background-inactive "#1a1b26")))) ; other bars
+#+end_src
+
+Both are theme elements: =:bar-background-active= follows =:selection=
+and =:bar-background-inactive= follows =:bar-background=. The
+=tokyo-night= theme sets the active background to =#392e7a=, which
+keeps the bar foreground at 7:1 contrast or better on both
+backgrounds. The background, outline, and glow are drawn once per
+size, theme, or focus change; a clock or workspace update draws over
+that copy.
+
 ** Native application launcher (MOD+D)
 
 The launcher is a native Wayland layer-shell overlay — no external process like fzf or rofi needed. It uses =zwlr_layer_shell_v1= + =river_layer_shell_v1= to create a top-layer popup with exclusive keyboard interactivity.
@@ -1029,7 +1064,10 @@ their own.
 | =:shadow=               | the base colour of a floating window's shadow   |
 
 =*theme-elements*= in =theme.lisp= lists the elements and what each
-derives from.
+derives from. Among them: =:screen-active-edge= follows
+=:border-focused=, and =:bar-outline-active= follows
+=:screen-active-edge=; =:bar-background-active= follows =:selection=
+and =:bar-background-inactive= follows =:bar-background=.
 
 Themes are files named =NAME.theme=. rhizome looks for them in
 =~/.config/rhizome/themes/= first, then in the =themes/= directory it
@@ -1171,6 +1209,7 @@ two colours apart:
 | hovered menu row           | other rows            | a rounded pill behind the row       |
 | selected prompt candidate  | other candidates      | a rule along the row                |
 | hovered bar module         | other modules         | a rounded fill under the pointer    |
+| focused output's bar       | other outputs' bars   | 2 px outline against 1 px, and glow |
 | screen capture in progress | no capture            | the =REC= marker                    |
 | raw window                 | focused window        | 4 px border against 2 px, and =RAW= |
 
@@ -1195,6 +1234,8 @@ one prints a warning naming the element that replaces it:
 | =(:bar :muted)=                     | =:bar-muted=             |
 | =(:bar :border-color)=              | =:bar-border=            |
 | =(:bar :recording-color)=           | =:bar-recording=         |
+| =(:bar :background-active)=         | =:bar-background-active= |
+| =(:bar :background-inactive)=       | =:bar-background-inactive= |
 | =(:launcher :background)=           | =:launcher-background=   |
 | =(:launcher :accent)=               | =:launcher-match=        |
 | =(:launcher :prompt-color)=         | =:launcher-prompt=       |

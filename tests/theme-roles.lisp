@@ -56,7 +56,11 @@
     :menu-border "#4a3a72"
     :menu-item "#c9b8e8"
     :menu-hover-background "#4b3a78"
-    :menu-hover-foreground "#f0e6ff")
+    :menu-hover-foreground "#f0e6ff"
+    :bar-background-active "#392e7a"
+    :bar-background-inactive "#1a1b26"
+    :screen-active-edge "#7aa2f7"
+    :bar-outline-active "#7aa2f7")
   "Every element's colour as drawn before themes: the default-config
 values and the defaults written at each drawing site. The prompt's
 selection takes the :selection role, as the launcher's does.")
