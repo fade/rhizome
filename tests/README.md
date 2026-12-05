@@ -416,6 +416,16 @@ stubbed river requests. Run with:
   the shell surface lifecycle (one per output, redraw only on change,
   destroyed with its output).
 
+- `frame-cycling-heads.lisp` - fnext and fprev across outputs: the
+  order of the stops from the focused output, wrapping both ways, and
+  fprev as the reverse. A scroll ribbon or a floating workspace has no
+  stop and its ribbon state is never changed; starting on a ribbon
+  moves to the neighbouring output, and a lone ribbon over a split
+  frame tree leaves focus alone. An output showing a fullscreen window,
+  tiled or floating, stops only on that window and focuses it.
+  `:cycle-skips-empty` across outputs, and `o` in the prefix map runs
+  fnext before and after set-prefix-key moves the escape.
+
 - `titlebars.lisp` - float titlebars: which windows carry one (a plain
   float does; a tiled window, a window with a parent, a fixed-size
   window, a CSD-only window, a window whose rule sets `:titlebar nil`,

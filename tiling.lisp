@@ -159,16 +159,21 @@ the output's other workspaces keep theirs."
   (cycle-frame-window output (current-workspace output) -1))
 
 (defun focus-next-frame (output)
-  "Focus the next frame of the current workspace in tree order,
-wrapping, empty frames included unless (:frames (:cycle-skips-empty t))
-is set (StumpWM's fnext). Returns the frame focused, or NIL."
-  (cycle-frame output (current-workspace output) 1))
+  "Focus the next frame, starting from OUTPUT (normally
+(current-output)) and continuing through the outputs after it in
+all-outputs-sorted order, wrapping (StumpWM's fnext, across heads).
+Each output's current workspace gives its frames in tree order, empty
+ones included unless (:frames (:cycle-skips-empty t)) is set. An
+output showing a fullscreen window gives that window instead; a
+ribbon, floating or exposed workspace gives nothing. Returns the
+frame or fullscreen window focused, or NIL."
+  (cycle-frame output 1))
 
 (defun focus-previous-frame (output)
-  "Focus the previous frame of the current workspace in tree order,
-wrapping, empty frames included unless (:frames (:cycle-skips-empty t))
-is set (StumpWM's fprev). Returns the frame focused, or NIL."
-  (cycle-frame output (current-workspace output) -1))
+  "Focus the previous frame: focus-next-frame's stops in reverse,
+starting from OUTPUT and wrapping (StumpWM's fprev, across heads).
+Returns the frame or fullscreen window focused, or NIL."
+  (cycle-frame output -1))
 
 ;;; --- Manage/render sequence integration ---
 

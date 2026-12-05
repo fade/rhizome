@@ -229,15 +229,20 @@ grow-frame does."
   nil)
 
 (define-command :fnext (output args)
-  "Focus the next frame in tree order, wrapping, empty frames included
-unless (:frames (:cycle-skips-empty t)) is set."
+  "Focus the next frame across every output: the focused output's
+frames in tree order, then those of the outputs after it in screen
+order (top row first, left to right within a row), wrapping. Empty frames are included unless
+(:frames (:cycle-skips-empty t)) is set. On an output showing a
+fullscreen window, the only stop is that window; a ribbon, floating
+or exposed workspace has no stop."
   (declare (ignore args))
   (focus-next-frame output)
   nil)
 
 (define-command :fprev (output args)
-  "Focus the previous frame in tree order, wrapping, empty frames
-included unless (:frames (:cycle-skips-empty t)) is set."
+  "Focus the previous frame across every output: the stops of fnext
+in reverse, wrapping. Empty frames are included unless
+(:frames (:cycle-skips-empty t)) is set."
   (declare (ignore args))
   (focus-previous-frame output)
   nil)
