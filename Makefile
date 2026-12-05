@@ -43,7 +43,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              workspace-slide \
              kill-client \
              frame-cycling \
-             frame-cycle-skip-empty
+             frame-cycle-skip-empty \
+             frame-cycling-heads
 
 .PHONY: all build test install docs clean help
 
