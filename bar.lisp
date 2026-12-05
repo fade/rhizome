@@ -1730,32 +1730,40 @@ which loaded the config and spawned another: exponential bars on
 screen. Only the WM process ever manages bar processes.")
 
 (defun run-bar ()
-  "Entry point for the standalone bar process. Loads the user config,
-then runs the bar's connection loop on this process's main thread.
-Runs in *bar-process-mode*: this process never spawns or stops bars,
-no matter what the user config asks for."
+  "Entry point for the standalone bar process. Records the build this
+process loaded (see record-bar-build), loads the user config, then runs
+the bar's connection loop on this process's main thread, and deletes
+the build file when the loop ends or unwinds. Runs in
+*bar-process-mode*: this process never spawns or stops bars, no matter
+what the user config asks for."
   (setf *bar-process-mode* t)
   (setf *bar-running* t)
   ;; the WM's environment, so the WM's directories; only the WM moves
   ;; files
   (resolve-base-directories)
-  (load-user-config)
-  (font-ensure-initialized)
-  ;; The tray lives here: this process owns the StatusNotifierWatcher
-  ;; bus name, serves registrations, and renders the items.
-  (handler-case (tray-start)
-    (error (e)
-      (format t "~&; Rhizome: tray: startup failed: ~A~%" e)))
-  ;; The notification server lives here too; the window manager draws
-  ;; what it receives (notifications.lisp)
-  (handler-case (notifications-start)
-    (error (e)
-      (format t "~&; Rhizome: notifications: startup failed: ~A~%" e)))
-  (let ((state (make-hash-table)))
-    (setf *bar-state* state)
-    (bar-run-loop state)
-    (setf *bar-state* nil)
-    (format t "~&; Rhizome: bar loop ended~%")))
+  (record-bar-build)
+  (unwind-protect
+       (progn
+         (load-user-config)
+         (font-ensure-initialized)
+         ;; The tray lives here: this process owns the
+         ;; StatusNotifierWatcher bus name, serves registrations, and
+         ;; renders the items.
+         (handler-case (tray-start)
+           (error (e)
+             (format t "~&; Rhizome: tray: startup failed: ~A~%" e)))
+         ;; The notification server lives here too; the window manager
+         ;; draws what it receives (notifications.lisp)
+         (handler-case (notifications-start)
+           (error (e)
+             (format t "~&; Rhizome: notifications: startup failed: ~A~%"
+                     e)))
+         (let ((state (make-hash-table)))
+           (setf *bar-state* state)
+           (bar-run-loop state)
+           (setf *bar-state* nil)
+           (format t "~&; Rhizome: bar loop ended~%")))
+    (forget-bar-build)))
 
 ;;; --- Process lifecycle (the bar runs as its own process) ---
 
@@ -1770,6 +1778,143 @@ thread and the main thread both call it.")
 
 (defvar *bar-starting* nil
   "True while start-bar is launching a bar process.")
+
+(defun fnv1a-64-octets (octets hash)
+  "Fold OCTETS into the 64-bit FNV-1a HASH and return the new hash."
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets)
+           (type (unsigned-byte 64) hash)
+           (optimize speed))
+  (loop for octet of-type (unsigned-byte 8) across octets
+        do (setf hash (logand (* (logxor hash octet) #x100000001b3)
+                              #xffffffffffffffff)))
+  hash)
+
+(defun read-file-octets (path)
+  "The contents of the file at PATH as an octet vector."
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((octets (make-array (file-length in)
+                              :element-type '(unsigned-byte 8))))
+      (read-sequence octets in)
+      octets)))
+
+(defun rhizome-source-files ()
+  "Pathnames of the rhizome system definition and its Lisp source
+files, in component order. NIL when ASDF cannot find the system."
+  (let ((system (asdf:find-system "rhizome" nil)))
+    (when system
+      (cons (asdf:system-source-file system)
+            (loop for component in (asdf:component-children system)
+                  when (typep component 'asdf:cl-source-file)
+                    collect (asdf:component-pathname component))))))
+
+(defun rhizome-build-identity ()
+  "A 16-digit lowercase hexadecimal FNV-1a hash over the rhizome system
+definition and Lisp source files, or \"unknown\" when none of them can
+be read. Each file contributes its length, then its contents, so any
+change to a file, or bytes moved between files, changes the result."
+  (let ((hash #xcbf29ce484222325)
+        (files-read 0))
+    (dolist (path (ignore-errors (rhizome-source-files)))
+      (let ((octets (handler-case (read-file-octets path)
+                      (error () nil))))
+        (when octets
+          (incf files-read)
+          (setf hash (fnv1a-64-octets
+                      (map '(simple-array (unsigned-byte 8) (*))
+                           #'char-code
+                           (format nil "~D:" (length octets)))
+                      hash)
+                hash (fnv1a-64-octets octets hash)))))
+    (if (plusp files-read)
+        (format nil "~(~16,'0x~)" hash)
+        "unknown")))
+
+(defparameter *rhizome-build* (rhizome-build-identity)
+  "Identity of the rhizome build this image loaded, from
+rhizome-build-identity at load time. A bar process records it in its
+build file (see record-bar-build); start-bar adopts a surviving bar
+only when the bar's recorded build equals it, and never when it is
+\"unknown\".")
+
+(defun bar-process-environ (pid)
+  "The environment of process PID as a list of NAME=VALUE strings,
+from /proc/PID/environ. NIL when that file cannot be read."
+  (let ((env (ignore-errors
+               (uiop:read-file-string (format nil "/proc/~A/environ" pid)))))
+    (when env
+      (remove "" (uiop:split-string env :separator (list (code-char 0)))
+              :test #'string=))))
+
+(defun bar-build-path (pid)
+  "Native namestring of the file where bar process PID records its
+build: $XDG_RUNTIME_DIR/rhizome-bar-PID.build. NIL when XDG_RUNTIME_DIR
+is unset or empty."
+  (let ((runtime (uiop:getenv "XDG_RUNTIME_DIR")))
+    (when (plusp (length runtime))
+      (format nil "~A/rhizome-bar-~D.build"
+              (string-right-trim "/" runtime) pid))))
+
+(defun record-bar-build ()
+  "Write *rhizome-build* to this process's bar build file (see
+bar-build-path), mode 0600, through a temporary file renamed over it.
+Return the path, or NIL when there is no path or the write fails; a
+failure is logged."
+  (let ((path (bar-build-path (cffi:foreign-funcall "getpid" :int))))
+    (when path
+      (handler-case
+          (let ((tmp (concatenate 'string path ".tmp")))
+            (with-open-file (s (uiop:parse-native-namestring tmp)
+                               :direction :output
+                               :if-exists :supersede
+                               :external-format :utf-8)
+              (cffi:foreign-funcall "chmod" :string tmp
+                                            :unsigned-int #o600 :int)
+              (write-string *rhizome-build* s))
+            (unless (zerop (cffi:foreign-funcall "rename" :string tmp
+                                                          :string path :int))
+              (error "cannot rename ~A to ~A" tmp path))
+            path)
+        (error (e)
+          (format t "~&; Rhizome: bar build file not written: ~A~%" e)
+          nil)))))
+
+(defun forget-bar-build ()
+  "Delete this process's bar build file, if there is one."
+  (let ((path (bar-build-path (cffi:foreign-funcall "getpid" :int))))
+    (when path
+      (handler-case (delete-file (uiop:parse-native-namestring path))
+        (file-error () nil)))))
+
+(defun bar-process-build (pid)
+  "The build bar process PID recorded in its build file (see
+bar-build-path), or NIL when the file is absent, empty, or cannot be
+read."
+  (let* ((path (bar-build-path pid))
+         (text (and path
+                    (handler-case
+                        (uiop:read-file-string
+                         (uiop:parse-native-namestring path))
+                      (error () nil))))
+         (build (and text
+                     (string-trim '(#\Space #\Tab #\Newline #\Return)
+                                  text))))
+    (and (plusp (length build)) build)))
+
+(defun kill-bar-pid (pid)
+  "Send SIGTERM to process PID with kill(1). Errors are ignored."
+  (ignore-errors
+    (uiop:run-program (list "kill" (princ-to-string pid))
+                      :ignore-error-status t)))
+
+(defun stop-bar-pid (pid)
+  "Send SIGTERM to bar process PID (see kill-bar-pid) and delete PID's
+build file (see bar-build-path), which a bar killed before its own
+cleanup runs leaves behind."
+  (kill-bar-pid pid)
+  (let ((path (bar-build-path pid)))
+    (when path
+      (handler-case (delete-file (uiop:parse-native-namestring path))
+        (file-error () nil)))))
 
 (defun bar-alive-p ()
   "Whether a bar process is running or being launched — our own
@@ -1796,8 +1941,13 @@ working directory in preference to its installed core."
 
 (defun start-bar ()
   "Start the bar as its own process (no-op if one is running or being
-launched). The WM process only, and it first reaps any orphan bars
-left behind by past incidents (they would stack on screen)."
+launched). The WM process only. Only bars of this display (see
+external-bar-pids) are considered, and they are stopped by pid, never
+by name. A surviving bar whose recorded build equals *rhizome-build*
+is adopted, and any extra bars beside it are stopped. When no
+surviving bar has this build, each one is stopped, with one log line
+naming it, and a fresh bar is launched. An unknown build matches
+nothing."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from start-bar))
   (when *bar-process-mode*
@@ -1806,22 +1956,29 @@ left behind by past incidents (they would stack on screen)."
     (when (bar-alive-p)
       (return-from start-bar))
     ;; A surviving bar (detach, crash recovery) is adopted rather
-    ;; than cold-started: a fresh SBCL is the 40-second black strip
-    (let ((pids (external-bar-pids)))
-      (when pids
+    ;; than cold-started: a fresh SBCL is the 40-second black strip.
+    ;; Only a bar of this WM's build is adopted: another build can
+    ;; read snapshot keys this WM no longer writes.
+    (let* ((pids (external-bar-pids))
+           (same (and (string/= *rhizome-build* "unknown")
+                      (find *rhizome-build* pids
+                            :key #'bar-process-build :test #'equal))))
+      (when same
         ;; the adopted bar takes this WM's settings from the snapshot
-        (setf *adopted-bar-pid* (first pids))
+        (setf *adopted-bar-pid* same)
         (reap-extra-bars *adopted-bar-pid*)
         (format t "~&; Rhizome: bar adopted (pid ~A)~%" *adopted-bar-pid*)
-        (return-from start-bar)))
+        (return-from start-bar))
+      ;; PIDS holds only bars whose display name matches this WM's
+      ;; (see bar-process-ours-p): a bar on another display name, or
+      ;; one whose environment cannot be read, is left running
+      (dolist (pid pids)
+        (format t "~&; Rhizome: bar ~A has another build or none, replacing it~%"
+                pid)
+        (stop-bar-pid pid)))
     (setf *bar-starting* t)
     (unwind-protect
          (progn
-           ;; Reap orphan bar processes: exact-match the run-bar eval,
-           ;; never the WM (its arg is (rhizome:run))
-           (ignore-errors
-             (uiop:run-program '("pkill" "-f" "rhizome:run-bar")
-                               :ignore-error-status t))
            (ensure-directories-exist (bar-log-path))
            (with-open-file (s (bar-log-path) :direction :output
                               :if-exists :supersede))
@@ -1834,8 +1991,12 @@ left behind by past incidents (they would stack on screen)."
       (setf *bar-starting* nil))))
 
 (defun stop-bar ()
-  "Stop the bar process. Kills tracked AND orphan bars (the latter
-left by past incidents); WM process only."
+  "Stop the bar process: the tracked bar, the adopted bar by its pid
+while that pid is still a bar process (see run-bar-pids), then every
+other bar of this display (see external-bar-pids) by pid, deleting the
+build file of each bar stopped by pid. Any other bar, on another
+display name or with an environment that cannot be read, is left
+running. WM process only."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from stop-bar))
   (when *bar-process-mode*
@@ -1847,10 +2008,15 @@ left by past incidents); WM process only."
         (format t "~&; Rhizome: error stopping bar: ~A~%" e))))
   (when *bar-process*
     (ignore-errors (uiop:wait-process *bar-process*)))
-  ;; Reap orphans too (exact-match, never the WM)
-  (ignore-errors
-    (uiop:run-program '("pkill" "-f" "rhizome:run-bar")
-                      :ignore-error-status t))
+  ;; The adopted bar, even when its display no longer matches this
+  ;; WM's; only while it is still a bar process, never a reused pid
+  (when (and *adopted-bar-pid*
+             (member *adopted-bar-pid* (run-bar-pids)))
+    (stop-bar-pid *adopted-bar-pid*))
+  ;; Orphan bars of this display
+  (dolist (pid (external-bar-pids))
+    (unless (eql pid *adopted-bar-pid*)
+      (stop-bar-pid pid)))
   (setf *bar-process* nil
         *adopted-bar-pid* nil)
   (format t "~&; Rhizome: bar stopped~%"))
@@ -1861,26 +2027,37 @@ adopted instead of launching a fresh one. A WM restart (detach, crash
 recovery) leaves the bar running — the successor adopts it, and the
 ~40-second cold-start black strip (#9) never happens.")
 
+(defun wayland-display-name (value)
+  "The display name in the WAYLAND_DISPLAY value VALUE: its last path
+component, or \"wayland-0\", the display libwayland connects to, when
+VALUE is NIL or empty. A full socket path and a bare name of one
+display give the same name."
+  (if (plusp (length value))
+      (subseq value (1+ (or (position #\/ value :from-end t) -1)))
+      "wayland-0"))
+
 (defun bar-process-ours-p (pid)
   "Whether the run-bar process PID belongs to THIS rhizome's Wayland
-display - a nested instance (the dual-output harness) must not adopt
-or reap the live session's bar, whose cmdline is identical."
-  (let ((our-display (uiop:getenv "WAYLAND_DISPLAY")))
-    (or (null our-display)
-        (let ((env (ignore-errors
-                     (uiop:read-file-string
-                       (format nil "/proc/~A/environ" pid)))))
-          (and env
-               (member (format nil "WAYLAND_DISPLAY=~A" our-display)
-                       (uiop:split-string env
-                                          :separator
-                                          (list (code-char 0)))
-                       :test #'string=))))))
+display: true when the display name of PID's WAYLAND_DISPLAY equals
+that of this process's (see wayland-display-name). A nested instance
+(the dual-output harness) thereby leaves the live session's bar, whose
+cmdline is identical, alone. NIL when PID's environment cannot be
+read."
+  (let ((environ (bar-process-environ pid)))
+    (and environ
+         (let ((entry (find-if (lambda (e)
+                                 (eql 0 (search "WAYLAND_DISPLAY=" e)))
+                               environ)))
+           (string= (wayland-display-name (uiop:getenv "WAYLAND_DISPLAY"))
+                    (wayland-display-name
+                     (and entry
+                          (subseq entry (length "WAYLAND_DISPLAY="))))))
+         t)))
 
-(defun external-bar-pids ()
-  "PIDs of running bar processes this WM did not launch, oldest
-first. Exact-matches the run-bar eval, never the WM (its arg is
-(rhizome:run))."
+(defun run-bar-pids ()
+  "PIDs of every running bar process, of any display, oldest first.
+Exact-matches the run-bar eval, never the WM (its arg is
+(rhizome:run)). NIL when pgrep cannot run."
   (handler-case
       (let* ((out (uiop:run-program '("pgrep" "-f" "rhizome:run-bar")
                                     :output :string
@@ -1890,9 +2067,14 @@ first. Exact-matches the run-bar eval, never the WM (its arg is
               for trimmed = (string-trim " " line)
               for pid = (and (plusp (length trimmed))
                              (parse-integer trimmed :junk-allowed t))
-              when (and pid (bar-process-ours-p pid))
+              when pid
                 collect pid))
     (error () nil)))
+
+(defun external-bar-pids ()
+  "PIDs of running bar processes of this display (see
+bar-process-ours-p), oldest first: run-bar-pids filtered."
+  (remove-if-not #'bar-process-ours-p (run-bar-pids)))
 
 (defun external-pid-alive-p (pid)
   "Whether the process PID still exists (/proc/PID)."
@@ -1903,12 +2085,11 @@ first. Exact-matches the run-bar eval, never the WM (its arg is
        t))
 
 (defun reap-extra-bars (keep-pid)
-  "Kill every running bar except KEEP-PID (extras stack on screen)."
+  "Stop every bar of this display except KEEP-PID by pid, deleting each
+one's build file (extras stack on screen)."
   (dolist (pid (external-bar-pids))
     (unless (= pid keep-pid)
-      (ignore-errors
-        (uiop:run-program (list "kill" (princ-to-string pid))
-                          :ignore-error-status t)))))
+      (stop-bar-pid pid))))
 
 (defvar *bar-non-exclusive-heights* (make-hash-table)
   "Maps each output to the height of its non-exclusive area, as river
@@ -2007,8 +2188,8 @@ settings and the active theme from the WM snapshot written here (see
 BAR-PUSHED-SETTINGS), and :bar-hidden when the bar is disabled.
 Enabling starts a bar when none is alive. WM-process only: any other
 process, the bar process (see *bar-process-mode*) or a test run
-included, must never start or stop bars, because stop-bar's pkill
-would reap the user's live bar."
+included, must never start or stop bars, because stop-bar would stop
+the user's live bar."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from bar-apply-config))
   (when *bar-process-mode*
