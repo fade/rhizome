@@ -231,10 +231,11 @@ grow-frame does."
 (define-command :fnext (output args)
   "Focus the next frame across every output: the focused output's
 frames in tree order, then those of the outputs after it in screen
-order (top row first, left to right within a row), wrapping. Empty frames are included unless
-(:frames (:cycle-skips-empty t)) is set. On an output showing a
-fullscreen window, the only stop is that window; a ribbon, floating
-or exposed workspace has no stop."
+order (top row first, left to right within a row), wrapping. Empty
+frames are included unless (:frames (:cycle-skips-empty t)) is set.
+An output showing fullscreen windows has them as its only stops.
+Otherwise an output showing a ribbon or a floating
+workspace, or the output expose is open on, has no stop."
   (declare (ignore args))
   (focus-next-frame output)
   nil)

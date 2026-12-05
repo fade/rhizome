@@ -719,8 +719,7 @@ by setup-default-prefix-bindings, which directs the writes to
   (define-prefix-key 98 (lambda () (toggle-bar)) "toggle bar")   ; b
   ;; C-t f - label the frames and pick one (StumpWM's fselect)
   (define-prefix-key 102 (lambda () (enter-fselect)) "select frame by label") ; f
-  ;; o in the prefix map - focus the next frame, across every output
-  ;; (StumpWM's fnext)
+  ;; C-t o - focus the next frame, across every output (StumpWM's fnext)
   (define-prefix-key 111 (lambda ()
                            (let ((out (current-output)))
                              (when out

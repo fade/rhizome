@@ -419,12 +419,16 @@ stubbed river requests. Run with:
 - `frame-cycling-heads.lisp` - fnext and fprev across outputs: the
   order of the stops from the focused output, wrapping both ways, and
   fprev as the reverse. A scroll ribbon or a floating workspace has no
-  stop and its ribbon state is never changed; starting on a ribbon
-  moves to the neighbouring output, and a lone ribbon over a split
-  frame tree leaves focus alone. An output showing a fullscreen window,
-  tiled or floating, stops only on that window and focuses it.
+  stop, and a ribbon's state is never changed; starting on a ribbon
+  moves to the first stop after it, and a lone ribbon over a split
+  frame tree leaves focus alone. On an output showing fullscreen
+  windows, tiled or floating, its fullscreen windows are its only
+  stops, on a ribbon or floating workspace too, and landing focuses
+  one; a fullscreen window its frame does not show is no stop. Expose
+  hides only its own output. Focus on a window that is no stop starts
+  fnext at that output's first stop and fprev at its last.
   `:cycle-skips-empty` across outputs, and `o` in the prefix map runs
-  fnext before and after set-prefix-key moves the escape.
+  fnext before and after set-prefix-key moves the prefix key.
 
 - `titlebars.lisp` - float titlebars: which windows carry one (a plain
   float does; a tiled window, a window with a parent, a fixed-size

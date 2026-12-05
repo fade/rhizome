@@ -286,7 +286,7 @@ Move the prefix with =set-prefix-key= (see [[*Changing key bindings][Changing ke
 | C-t + and C-t - | Move the current split's dividing line by 30 pixels.              |
 | C-t r           | Start interactive resize.                                         |
 | C-t arrow       | Focus the frame in that direction.                                |
-| C-t o           | Focus the next frame, on this output or the next (=fnext=).       |
+| C-t o           | Focus the next frame, on any output (=fnext=).                    |
 | C-t M arrow     | Move the focused window to the frame in that direction.           |
 | C-t e arrow     | Swap the current frame's window with the frame in that direction. |
 | C-t n           | Show the next hidden window in the current frame.                 |
@@ -477,20 +477,22 @@ Other frame commands, available from the command palette or
   every output, wrapping at either end. =o= in the prefix map runs
   =fnext=. The frames of the focused output come first, in tree order,
   then those of the outputs after it in screen order (top row first,
-  left to right within a row), each output showing its current
-  workspace. An empty frame is a stop like any other: focusing it
-  clears keyboard focus, so under the default placement the next new
-  window opens there. With
-  =(:frames (:cycle-skips-empty t))=, both commands pass over empty
-  frames and stop only on frames holding a window.
+  left to right within a row), each from its current workspace. An
+  empty frame is a stop like any other: focusing it clears keyboard
+  focus, so under the default placement the next new window opens
+  there. With =(:frames (:cycle-skips-empty t))=, both commands pass
+  over empty frames and stop only on frames holding a window.
 
-  An output showing a fullscreen window has that window as its only
-  stop, and landing there focuses it. An output whose workspace is a
-  scroll ribbon or a floating workspace has no stop, and neither has
-  any output while expose is open. Starting on such an output, =fnext=
-  goes to the first frame of the next output and =fprev= to the last
-  frame of the previous one. Neither command changes a ribbon. With no
-  other stop to go to, focus stays where it is.
+  An output showing fullscreen windows has them as its only stops, on
+  any type of workspace, and landing on one focuses it. Otherwise an
+  output whose workspace is a scroll ribbon or a floating workspace has
+  no stop, and the output expose is open on has none while it is open.
+  Starting on such an output, =fnext= goes to the first stop after it
+  and =fprev= to the last stop before it. With focus on a window that
+  is not a stop, such as a dialog floating over the frames, =fnext=
+  goes to that output's first stop and =fprev= to its last. Neither
+  command changes a ribbon. With no other stop to go to, focus stays
+  where it is.
 
   From Lisp, call =rhizome:focus-next-frame= and
   =rhizome:focus-previous-frame= with the output to start from, or
