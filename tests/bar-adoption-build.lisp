@@ -2,8 +2,12 @@
 ;;; bar loaded the same rhizome build. Each bar records its own build
 ;;; in a per-pid file under XDG_RUNTIME_DIR. When no surviving bar of
 ;;; this display has the WM's build, each one is stopped by pid, with
-;;; one log line naming it, and a fresh bar is launched. A bar of
-;;; another display is never touched, and no bar is stopped by name.
+;;; one log line naming it, and a fresh bar is launched. A bar belongs
+;;; to this display when the last components of the two WAYLAND_DISPLAY
+;;; values match, unset or empty counting as wayland-0, and never when
+;;; its environment cannot be read. A bar of another display is never
+;;; touched, and no bar is stopped by name. stop-bar stops the adopted
+;;; bar by its pid, and each bar stopped by pid loses its build file.
 ;;; The build identity covers every source component and changes with
 ;;; file contents.
 ;;;
@@ -98,7 +102,13 @@
                      (lambda () paths))
                (unwind-protect (try #'rhizome-build-identity)
                  (setf (symbol-function 'rhizome-source-files) real))))
-           (run-start-bar (pids builds &optional environs)
+           (run-start-bar (pids builds &optional
+                                    (environs
+                                     ;; readable, no WAYLAND_DISPLAY:
+                                     ;; each bar is on wayland-0
+                                     (mapcar (lambda (pid)
+                                               (list pid "HOME=/home/test"))
+                                             pids)))
              ;; Run start-bar against PIDS, BUILDS, and ENVIRONS from a
              ;; clean state; return its log output
              (setf *stub-pgrep-output* (format nil "~{~A~%~}" pids)
@@ -358,7 +368,101 @@
                  (ok "stop-bar stops this display's bar by pid only"
                      (list *stub-killed* *stub-pkills*) '((601) 0))
                  (ok "stop-bar clears the adoption"
-                     *adopted-bar-pid* nil)))))
+                     *adopted-bar-pid* nil))
+
+               ;; --- one display, two spellings ---
+               (flet ((ours-p (wm-display bar-environ)
+                        ;; bar-process-ours-p for a bar with BAR-ENVIRON
+                        ;; under a WM whose WAYLAND_DISPLAY is WM-DISPLAY
+                        (set-env "WAYLAND_DISPLAY" wm-display)
+                        (setf *stub-environs* (list (cons 700 bar-environ)))
+                        (try (lambda () (and (bar-process-ours-p 700) t)))))
+                 (ok "a bar on wayland-1 is ours under /run/user/1000/wayland-1"
+                     (ours-p "/run/user/1000/wayland-1"
+                             '("WAYLAND_DISPLAY=wayland-1"))
+                     t)
+                 (ok "a bar on /run/user/1000/wayland-1 is ours under wayland-1"
+                     (ours-p "wayland-1"
+                             '("WAYLAND_DISPLAY=/run/user/1000/wayland-1"))
+                     t)
+                 (ok "a bar on wayland-0 is ours with WAYLAND_DISPLAY unset"
+                     (ours-p nil '("WAYLAND_DISPLAY=wayland-0"))
+                     t)
+                 (ok "a bar with WAYLAND_DISPLAY unset is ours on wayland-0"
+                     (ours-p "wayland-0" '("HOME=/home/test"))
+                     t)
+                 (ok "an empty WAYLAND_DISPLAY counts as wayland-0"
+                     (ours-p "" '("WAYLAND_DISPLAY=wayland-0"))
+                     t)
+                 (ok "a bar on another display is not ours"
+                     (ours-p "/run/user/1000/wayland-1"
+                             '("WAYLAND_DISPLAY=wayland-2"))
+                     nil)
+                 (ok "with WAYLAND_DISPLAY unset a bar on wayland-1 is not ours"
+                     (ours-p nil '("WAYLAND_DISPLAY=wayland-1"))
+                     nil)
+                 (ok "a bar whose environment cannot be read is not ours"
+                     (ours-p nil nil)
+                     nil))
+
+               (set-env "WAYLAND_DISPLAY" "/run/user/1000/wayland-1")
+               (run-start-bar '(701) '((701 . "build-new"))
+                              '((701 "WAYLAND_DISPLAY=wayland-1")))
+               (ok "a same-build bar of this display named the short way is adopted"
+                   (list *adopted-bar-pid* *stub-killed*
+                         (length *stub-launches*))
+                   '(701 () 0))
+
+               ;; --- stop-bar stops the adopted bar by its own pid ---
+               ;; The WM's WAYLAND_DISPLAY changed after the adoption:
+               ;; the display sweep no longer finds the adopted bar
+               (setf *stub-pgrep-output* (format nil "702~%")
+                     *stub-environs* '((702 "WAYLAND_DISPLAY=wayland-9"))
+                     *stub-killed* '()
+                     *bar-process* nil
+                     *adopted-bar-pid* 702)
+               (try #'stop-bar)
+               (ok "stop-bar stops the adopted bar even when no sweep finds it"
+                   *stub-killed* '(702))
+               (setf *stub-pgrep-output* ""
+                     *stub-killed* '()
+                     *adopted-bar-pid* 706)
+               (try #'stop-bar)
+               (ok "stop-bar signals no adopted pid that is no longer a bar"
+                   (list *stub-killed* *adopted-bar-pid*) '(() nil))
+
+               ;; --- a bar stopped by pid loses its build file ---
+               (set-env "XDG_RUNTIME_DIR" scratch)
+               (set-env "WAYLAND_DISPLAY" "wayland-1")
+               (scratch-file "rhizome-bar-703.build" "build-old")
+               (run-start-bar '(703) '((703 . "build-old"))
+                              '((703 "WAYLAND_DISPLAY=wayland-1")))
+               (ok "replacing a bar removes its build file"
+                   (list *stub-killed*
+                         (and (probe-file (bar-build-path 703)) t))
+                   '((703) nil))
+               (scratch-file "rhizome-bar-704.build" "build-new")
+               (setf *stub-pgrep-output* (format nil "704~%")
+                     *stub-environs* '((704 "WAYLAND_DISPLAY=wayland-9"))
+                     *stub-killed* '()
+                     *bar-process* nil
+                     *adopted-bar-pid* 704)
+               (try #'stop-bar)
+               (ok "stopping the adopted bar removes its build file"
+                   (and (probe-file (bar-build-path 704)) t)
+                   nil)
+               (scratch-file "rhizome-bar-705.build" "build-old")
+               (setf *stub-pgrep-output* (format nil "705~%")
+                     *stub-environs* '((705 "WAYLAND_DISPLAY=wayland-1"))
+                     *stub-killed* '()
+                     *bar-process* nil
+                     *adopted-bar-pid* nil)
+               (try #'stop-bar)
+               (ok "stop-bar removes the build file of each bar it stops"
+                   (list *stub-killed*
+                         (and (probe-file (bar-build-path 705)) t))
+                   '((705) nil))
+               (set-env "XDG_RUNTIME_DIR" saved-runtime))))
 
       (loop for (name . function) in saved
             do (if function

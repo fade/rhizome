@@ -293,11 +293,15 @@ stubbed river requests. Run with:
   `XDG_RUNTIME_DIR` matches the WM's own build, and an unknown build
   matches nothing. When no surviving bar of this display matches, each
   one is stopped by pid, with one log line naming it, and a fresh bar
-  is launched. A bar of another display is never touched, and no bar
-  is stopped by name. The build identity covers every source component
-  and changes with file contents. The build file is written mode 0600,
-  and forget-bar-build removes it. pgrep, kill, pkill, and process
-  launch are stubbed.
+  is launched. A bar is of this display when the last components of
+  the two `WAYLAND_DISPLAY` values match, unset or empty counting as
+  `wayland-0`, and never when its environment cannot be read; a bar of
+  another display is never touched, and no bar is stopped by name.
+  stop-bar stops the adopted bar by its pid, and each bar stopped by
+  pid loses its build file. The build identity covers every source
+  component and changes with file contents. The build file is written
+  mode 0600, and forget-bar-build removes it. pgrep, kill, pkill, and
+  process launch are stubbed.
 - `network-menu.lisp` - the network configurator (a MODULE: the
   suite loads rhizome-net from the repo's modules/ directory the
   way a user loads it): nmcli terse-line

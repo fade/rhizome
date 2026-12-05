@@ -1906,6 +1906,16 @@ read."
     (uiop:run-program (list "kill" (princ-to-string pid))
                       :ignore-error-status t)))
 
+(defun stop-bar-pid (pid)
+  "Send SIGTERM to bar process PID (see kill-bar-pid) and delete PID's
+build file (see bar-build-path), which a bar killed before its own
+cleanup runs leaves behind."
+  (kill-bar-pid pid)
+  (let ((path (bar-build-path pid)))
+    (when path
+      (handler-case (delete-file (uiop:parse-native-namestring path))
+        (file-error () nil)))))
+
 (defun bar-alive-p ()
   "Whether a bar process is running or being launched — our own
 child, or one adopted from a previous WM."
@@ -1959,12 +1969,13 @@ nothing."
         (reap-extra-bars *adopted-bar-pid*)
         (format t "~&; Rhizome: bar adopted (pid ~A)~%" *adopted-bar-pid*)
         (return-from start-bar))
-      ;; PIDS holds only this display's bars: another display's bar
-      ;; is never stopped
+      ;; PIDS holds only bars whose display name matches this WM's
+      ;; (see bar-process-ours-p): a bar on another display name, or
+      ;; one whose environment cannot be read, is left running
       (dolist (pid pids)
         (format t "~&; Rhizome: bar ~A has another build or none, replacing it~%"
                 pid)
-        (kill-bar-pid pid)))
+        (stop-bar-pid pid)))
     (setf *bar-starting* t)
     (unwind-protect
          (progn
@@ -1980,9 +1991,12 @@ nothing."
       (setf *bar-starting* nil))))
 
 (defun stop-bar ()
-  "Stop the bar process: the tracked bar, then every bar of this
-display (see external-bar-pids) by pid. A bar of another display is
-never stopped. WM process only."
+  "Stop the bar process: the tracked bar, the adopted bar by its pid
+while that pid is still a bar process (see run-bar-pids), then every
+other bar of this display (see external-bar-pids) by pid, deleting the
+build file of each bar stopped by pid. Any other bar, on another
+display name or with an environment that cannot be read, is left
+running. WM process only."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from stop-bar))
   (when *bar-process-mode*
@@ -1994,9 +2008,15 @@ never stopped. WM process only."
         (format t "~&; Rhizome: error stopping bar: ~A~%" e))))
   (when *bar-process*
     (ignore-errors (uiop:wait-process *bar-process*)))
-  ;; Adopted and orphan bars of this display
+  ;; The adopted bar, even when its display no longer matches this
+  ;; WM's; only while it is still a bar process, never a reused pid
+  (when (and *adopted-bar-pid*
+             (member *adopted-bar-pid* (run-bar-pids)))
+    (stop-bar-pid *adopted-bar-pid*))
+  ;; Orphan bars of this display
   (dolist (pid (external-bar-pids))
-    (kill-bar-pid pid))
+    (unless (eql pid *adopted-bar-pid*)
+      (stop-bar-pid pid)))
   (setf *bar-process* nil
         *adopted-bar-pid* nil)
   (format t "~&; Rhizome: bar stopped~%"))
@@ -2007,21 +2027,37 @@ adopted instead of launching a fresh one. A WM restart (detach, crash
 recovery) leaves the bar running — the successor adopts it, and the
 ~40-second cold-start black strip (#9) never happens.")
 
+(defun wayland-display-name (value)
+  "The display name in the WAYLAND_DISPLAY value VALUE: its last path
+component, or \"wayland-0\", the display libwayland connects to, when
+VALUE is NIL or empty. A full socket path and a bare name of one
+display give the same name."
+  (if (plusp (length value))
+      (subseq value (1+ (or (position #\/ value :from-end t) -1)))
+      "wayland-0"))
+
 (defun bar-process-ours-p (pid)
   "Whether the run-bar process PID belongs to THIS rhizome's Wayland
-display - a nested instance (the dual-output harness) must not adopt
-or reap the live session's bar, whose cmdline is identical."
-  (let ((our-display (uiop:getenv "WAYLAND_DISPLAY")))
-    (or (null our-display)
-        (and (member (format nil "WAYLAND_DISPLAY=~A" our-display)
-                     (bar-process-environ pid)
-                     :test #'string=)
-             t))))
+display: true when the display name of PID's WAYLAND_DISPLAY equals
+that of this process's (see wayland-display-name). A nested instance
+(the dual-output harness) thereby leaves the live session's bar, whose
+cmdline is identical, alone. NIL when PID's environment cannot be
+read."
+  (let ((environ (bar-process-environ pid)))
+    (and environ
+         (let ((entry (find-if (lambda (e)
+                                 (eql 0 (search "WAYLAND_DISPLAY=" e)))
+                               environ)))
+           (string= (wayland-display-name (uiop:getenv "WAYLAND_DISPLAY"))
+                    (wayland-display-name
+                     (and entry
+                          (subseq entry (length "WAYLAND_DISPLAY="))))))
+         t)))
 
-(defun external-bar-pids ()
-  "PIDs of running bar processes this WM did not launch, oldest
-first. Exact-matches the run-bar eval, never the WM (its arg is
-(rhizome:run))."
+(defun run-bar-pids ()
+  "PIDs of every running bar process, of any display, oldest first.
+Exact-matches the run-bar eval, never the WM (its arg is
+(rhizome:run)). NIL when pgrep cannot run."
   (handler-case
       (let* ((out (uiop:run-program '("pgrep" "-f" "rhizome:run-bar")
                                     :output :string
@@ -2031,9 +2067,14 @@ first. Exact-matches the run-bar eval, never the WM (its arg is
               for trimmed = (string-trim " " line)
               for pid = (and (plusp (length trimmed))
                              (parse-integer trimmed :junk-allowed t))
-              when (and pid (bar-process-ours-p pid))
+              when pid
                 collect pid))
     (error () nil)))
+
+(defun external-bar-pids ()
+  "PIDs of running bar processes of this display (see
+bar-process-ours-p), oldest first: run-bar-pids filtered."
+  (remove-if-not #'bar-process-ours-p (run-bar-pids)))
 
 (defun external-pid-alive-p (pid)
   "Whether the process PID still exists (/proc/PID)."
@@ -2044,10 +2085,11 @@ first. Exact-matches the run-bar eval, never the WM (its arg is
        t))
 
 (defun reap-extra-bars (keep-pid)
-  "Kill every running bar except KEEP-PID (extras stack on screen)."
+  "Stop every bar of this display except KEEP-PID by pid, deleting each
+one's build file (extras stack on screen)."
   (dolist (pid (external-bar-pids))
     (unless (= pid keep-pid)
-      (kill-bar-pid pid))))
+      (stop-bar-pid pid))))
 
 (defvar *bar-non-exclusive-heights* (make-hash-table)
   "Maps each output to the height of its non-exclusive area, as river
