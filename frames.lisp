@@ -672,68 +672,85 @@ is not a leaf of its tree."
     frame))
 
 (defun frame-cycle-hidden-p (output workspace)
-  "True when OUTPUT/WORKSPACE gives fnext and fprev no stop: a scroll
-ribbon, a floating workspace, or an expose in progress. A fullscreen
-window does not hide the output: see frame-cycle-output-stops."
+  "True when OUTPUT/WORKSPACE shows no frames for fnext and fprev: a
+ribbon or a floating workspace, or the output expose is open on."
   (or (scroll-workspace-p output workspace)
       (floating-workspace-p output workspace)
-      (frames-preserve-empty-p)))
+      (and (frames-preserve-empty-p)
+           (boundp '*expose-output*)
+           (eq (symbol-value '*expose-output*) output))))
 
 (defun frame-cycle-fullscreen-windows (output workspace)
-  "The unminimized fullscreen windows of WORKSPACE on OUTPUT."
+  "The fullscreen windows of WORKSPACE on OUTPUT that are on screen:
+unminimized, and either floating or the window their frame shows."
   (remove-if-not (lambda (win)
                    (and (window-fullscreen-p win)
-                        (not (window-minimized-p win))))
+                        (not (window-minimized-p win))
+                        (or (window-floating-p win)
+                            (let ((frame (window-frame win)))
+                              (and frame
+                                   (eq (frame-current-window frame)
+                                       win))))))
                  (windows-on-workspace output workspace)))
 
 (defun frame-cycle-current-target (output)
-  "The target fnext and fprev start from on OUTPUT's current workspace,
-or NIL when the output gives no stop. With a fullscreen window
-showing, it is the focused fullscreen window, else the first one;
-otherwise it is (current-frame-for OUTPUT WORKSPACE)."
-  (let ((workspace (current-workspace output)))
-    (unless (frame-cycle-hidden-p output workspace)
-      (let ((fullscreen (frame-cycle-fullscreen-windows output workspace)))
-        (if fullscreen
-            (or (find-if #'window-focused-p fullscreen)
-                (first fullscreen))
-            (current-frame-for output workspace))))))
+  "The stop on OUTPUT's current workspace that fnext and fprev start
+from, or NIL when the focus there sits on no stop. The focused
+window counts when it is one of the fullscreen stops, and its frame
+when that frame is a leaf of the tree. With no focused window on the
+workspace, the start is its current frame (current-frame-for), unless
+fullscreen windows or a hidden workspace leave no frame stops."
+  (let* ((workspace (current-workspace output))
+         (fullscreen (frame-cycle-fullscreen-windows output workspace))
+         (focused (find-if (lambda (win)
+                             (and (window-focused-p win)
+                                  (eq (window-output win) output)
+                                  (eql (window-workspace win) workspace)))
+                           (all-windows))))
+    (cond (fullscreen
+           (and focused (member focused fullscreen :test #'eq) focused))
+          ((frame-cycle-hidden-p output workspace) nil)
+          (focused
+           (let ((frame (window-frame focused)))
+             (and frame
+                  (member frame (frame-leaves
+                                 (frame-tree-for output workspace))
+                          :test #'eq)
+                  frame)))
+          (t (current-frame-for output workspace)))))
 
 (defun frame-cycle-output-stops (output &optional keep)
   "The fnext and fprev stops of OUTPUT's current workspace, in order,
-each a list (OUTPUT WORKSPACE TARGET). TARGET is a frame or, on an
-output showing a fullscreen window, that window. A ribbon, floating
-or exposed workspace gives none. A fullscreen window hides the frames
-behind it, so its output's stops are its unminimized fullscreen
-windows. Otherwise the stops are the leaves in layout order, less
-those without a frame-focus-window under (:frames (:cycle-skips-empty
-t)). KEEP, the target the cycle starts from, is never dropped."
-  (let ((workspace (current-workspace output)))
-    (unless (frame-cycle-hidden-p output workspace)
-      (let ((fullscreen (frame-cycle-fullscreen-windows output workspace))
-            (skip-empty (frames-cycle-skips-empty-p)))
-        (mapcar (lambda (target) (list output workspace target))
-                (or fullscreen
-                    (remove-if (lambda (leaf)
-                                 (and skip-empty
-                                      (not (eq leaf keep))
-                                      (null (frame-focus-window leaf))))
-                               (frame-leaves
-                                (frame-tree-for output workspace)))))))))
+each a list (OUTPUT WORKSPACE TARGET), where TARGET is a frame or a
+fullscreen window. When frame-cycle-fullscreen-windows finds any, they
+are the only stops, whatever the workspace type. Otherwise a hidden
+workspace (frame-cycle-hidden-p) has none, and the stops are the
+leaves in tree order, less those without a frame-focus-window under
+(:frames (:cycle-skips-empty t)). KEEP, the frame the cycle starts
+from, is never dropped."
+  (let* ((workspace (current-workspace output))
+         (fullscreen (frame-cycle-fullscreen-windows output workspace))
+         (skip-empty (frames-cycle-skips-empty-p)))
+    (mapcar (lambda (target) (list output workspace target))
+            (cond (fullscreen fullscreen)
+                  ((frame-cycle-hidden-p output workspace) '())
+                  (t (remove-if (lambda (leaf)
+                                  (and skip-empty
+                                       (not (eq leaf keep))
+                                       (null (frame-focus-window leaf))))
+                                (frame-leaves
+                                 (frame-tree-for output workspace))))))))
 
 (defun frame-cycle-land (stop)
   "Move keyboard focus to STOP, a list (OUTPUT WORKSPACE TARGET), and
-return TARGET. A frame takes focus through focus-frame, as does a
-fullscreen window that is its frame's frame-focus-window. Any other
-fullscreen window, a fullscreen float included, takes focus on every
-seat directly, and OUTPUT becomes the output holding keyboard focus."
+return TARGET. A frame, or a fullscreen window in a frame, takes focus
+through focus-frame. A fullscreen float takes focus on every seat
+directly, and OUTPUT becomes the output holding keyboard focus."
   (destructuring-bind (output workspace target) stop
     (if (frame-p target)
         (focus-frame output workspace target)
         (let ((frame (window-frame target)))
-          (unless (and frame
-                       (eq (frame-focus-window frame) target)
-                       (focus-frame output workspace frame))
+          (unless (and frame (focus-frame output workspace frame))
             (note-keyboard-output output)
             (dolist (seat (all-seats))
               (focus-window target seat))
@@ -744,27 +761,29 @@ seat directly, and OUTPUT becomes the output holding keyboard focus."
   "Focus the stop DELTA steps from the current one, across every
 output, wrapping: fnext for DELTA 1, fprev for -1. The stops run
 through the outputs in all-outputs-sorted order, starting at START,
-and through each output's frame-cycle-output-stops. From an output
-with no stop, DELTA 1 goes to the first stop of the outputs after it
-and DELTA -1 to the last stop of those before it. Returns the frame
-or fullscreen window focused, or NIL with nothing changed when no
-other stop exists."
+and through each output's frame-cycle-output-stops. When the focus on
+START sits on no stop (frame-cycle-current-target), DELTA 1 goes to
+START's first stop and DELTA -1 to its last; when START has no stop,
+they go to the first stop after it and the last stop before it.
+Returns the frame or fullscreen window focused, or NIL with nothing
+changed when no other stop exists."
   (let* ((sorted (all-outputs-sorted))
          (pos (position start sorted :test #'eq))
-         (rotated (if pos
-                      (append (nthcdr pos sorted) (subseq sorted 0 pos))
-                      sorted))
          (current (and pos (frame-cycle-current-target start)))
-         (stops (loop for output in rotated
-                      append (frame-cycle-output-stops
-                              output (and (eq output start) current))))
+         (own (and pos (frame-cycle-output-stops start current)))
+         (stops (append own
+                        (loop for output in (if pos
+                                                (append (nthcdr (1+ pos) sorted)
+                                                        (subseq sorted 0 pos))
+                                                sorted)
+                              append (frame-cycle-output-stops output))))
          (count (length stops)))
     (when (plusp count)
       (let* ((index (and current
                          (position current stops :key #'third :test #'eq)))
-             (stop (nth (mod (if index
-                                 (+ index delta)
-                                 (if (plusp delta) (1- delta) delta))
+             (stop (nth (mod (cond (index (+ index delta))
+                                   ((plusp delta) (1- delta))
+                                   (t (+ (length own) delta)))
                              count)
                         stops)))
         (unless (eq (third stop) current)

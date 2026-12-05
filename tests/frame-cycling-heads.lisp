@@ -3,19 +3,24 @@
 ;;; - two tiled outputs: the order of the stops, the start taken from
 ;;;   the focused output, wrapping in both directions, and fprev as the
 ;;;   exact reverse;
-;;; - a scroll ribbon between two tiled outputs gives no stop in either
+;;; - a scroll ribbon between two tiled outputs has no stop in either
 ;;;   direction, its ribbon state is unchanged, and no ribbon window
 ;;;   takes focus;
-;;; - starting on a ribbon output moves to the next output's first stop
-;;;   (fprev: the previous output's last stop);
+;;; - starting on a ribbon output moves to the first stop after it
+;;;   (fprev: the last stop before it);
 ;;; - a lone ribbon output whose dormant frame tree is split: fnext and
 ;;;   fprev return NIL and leave keyboard focus where it was;
-;;; - an output showing a fullscreen window: that window is its only
-;;;   stop and landing there focuses it, tiled or floating;
+;;; - an output showing fullscreen windows: they are its only stops and
+;;;   landing on one focuses it, tiled or floating; a fullscreen window
+;;;   its frame does not show is no stop;
+;;; - a fullscreen float is a stop on a ribbon or floating workspace;
+;;; - expose hides only the output it is open on;
+;;; - focus on a window that is no stop: fnext lands on the output's
+;;;   first stop, fprev on its last;
 ;;; - (:frames (:cycle-skips-empty t)) across outputs;
-;;; - a floating workspace gives no stop;
-;;; - o in the prefix map runs fnext, under the default escape and
-;;;   after set-prefix-key moves the escape.
+;;; - a floating workspace has no stop;
+;;; - o in the prefix map runs fnext, under the default prefix key and
+;;;   after set-prefix-key moves it.
 ;;;
 ;;; River requests are stubbed and recorded.
 (ql:quickload :rhizome)
@@ -58,7 +63,14 @@
              (setf (symbol-function 'clear-focus)
                    (lambda (seat)
                      (declare (ignore seat))
-                     (incf cleared))))
+                     (incf cleared)))
+             ;; Expose takes the keyboard through prefix mode: open it
+             ;; without a capture surface
+             (setf (symbol-function 'enter-prefix-mode)
+                   (lambda (&rest args)
+                     (declare (ignore args))
+                     (setf *prefix-mode-active* t)))
+             (configure '(:animations (:enabled nil))))
            (fresh-world ()
              (setf *windows* (make-hash-table)
                    *outputs* (make-hash-table)
@@ -71,9 +83,15 @@
                    *workspace-types* (make-hash-table :test 'equal)
                    *selected-output* nil
                    *key-sequence-output* nil
-                   *expose-active* nil)
+                   *expose-active* nil
+                   *expose-saved* nil
+                   *expose-order* nil
+                   *prefix-mode-active* nil)
              (configure '(:frames (:cycle-skips-empty nil)))
              (setf focused '() cleared 0))
+           (expose-output-now ()
+             (let ((sym (find-symbol "*EXPOSE-OUTPUT*" '#:rhizome)))
+               (and sym (boundp sym) (symbol-value sym))))
            (new-output (proxy x)
              (let ((out (make-instance 'rhizome-output :proxy proxy
                                                        :x x :y 0
@@ -86,6 +104,11 @@
                (setf (gethash proxy *windows*) w
                      (window-output w) output)
                (assign-window-workspace w 1)
+               w))
+           (new-float (proxy output &key fullscreen)
+             (let ((w (new-window proxy output)))
+               (setf (window-floating-p w) t
+                     (window-fullscreen-p w) fullscreen)
                w))
            (two-frames (output left right)
              ;; Two side-by-side leaves holding LEFT and RIGHT (either
@@ -133,7 +156,6 @@
              (left (new-output :left 0))
              (a (new-window :a left)) (b (new-window :b left))
              (c (new-window :c right)) (d (new-window :d right)))
-        (declare (ignorable right))
         (two-frames left a b)
         (two-frames right c d)
         (focus-only a)
@@ -143,7 +165,7 @@
         (check "two outputs: fnext wraps from the last output to the first"
                (progn (fnext) (focus-name)) :a)
         (check "two outputs: the keyboard output follows the stop"
-               (progn (fnext) (fnext) (eq (current-output) right)) t)
+               (progn (fnext) (fnext) (eq *selected-output* right)) t)
         (check "two outputs: fprev walks the same stops in reverse"
                (progn (focus-only a)
                       (loop repeat 4 do (fprev) collect (focus-name)))
@@ -155,7 +177,7 @@
         (check "two outputs: the cycle starts from the focused output"
                (progn (fnext) (focus-name)) :d)
         (focus-only c)
-        (check "two outputs: fprev from the focused output's first stop"
+        (check "two outputs: fprev crosses to the previous output's last stop"
                (progn (fprev) (focus-name)) :b)
         (check "two outputs: fnext returns the frame it focused"
                (progn (focus-only a) (eq (fnext) (window-frame b))) t))
@@ -191,16 +213,33 @@
           ;; --- starting on the ribbon output ---
           (setf focused '())
           (focus-only r1)
-          (check "start on a ribbon: fnext goes to the next output's first stop"
+          (check "start on a ribbon: fnext goes to the first stop after it"
                  (progn (fnext) (focus-name)) :c)
           (focus-only r1)
-          (check "start on a ribbon: fprev goes to the previous output's last stop"
+          (check "start on a ribbon: fprev goes to the last stop before it"
                  (progn (fprev) (focus-name)) :b)
           (check "start on a ribbon: the ribbon state is unchanged"
                  (equal (gethash (frame-key mid 1) *scroll-states*) before)
                  t)
           (check "start on a ribbon: no ribbon window took focus"
-                 (intersection focused (list r1 r2)) nil)))
+                 (intersection focused (list r1 r2)) nil)
+
+          ;; --- a fullscreen float on the ribbon output is a stop ---
+          (let ((fs (new-float :fs mid :fullscreen t)))
+            (setf focused '())
+            (focus-only b)
+            (check "ribbon with a fullscreen float: fnext lands on the float"
+                   (progn (fnext) (focus-name)) :fs)
+            (check "ribbon with a fullscreen float: fnext then leaves the output"
+                   (progn (fnext) (focus-name)) :c)
+            (check "ribbon with a fullscreen float: fprev lands on the float"
+                   (progn (fprev) (focus-name)) :fs)
+            (check "ribbon with a fullscreen float: the ribbon state is unchanged"
+                   (equal (gethash (frame-key mid 1) *scroll-states*) before)
+                   t)
+            (check "ribbon with a fullscreen float: no ribbon column took focus"
+                   (intersection focused (list r1 r2)) nil)
+            (remhash (window-proxy fs) *windows*))))
 
       ;; --- a lone ribbon output over a split dormant tree ---
       (fresh-world)
@@ -231,14 +270,16 @@
           (check "fullscreen: the fullscreen window is the output's only stop"
                  (progn (fnext) (focus-name)) :d)
           (check "fullscreen: landing makes its frame current"
-                 (eq (current-frame-for right 1) (second right-leaves)) t)
+                 (eq (gethash (frame-key right 1) *current-frames*)
+                     (second right-leaves))
+                 t)
           (check "fullscreen: the keyboard output follows"
                  (eq *selected-output* right) t)
           (check "fullscreen: fnext leaves the fullscreen output"
                  (progn (fnext) (focus-name)) :a)
           (check "fullscreen: fprev lands on the fullscreen window"
                  (progn (fprev) (focus-name)) :d)
-          (check "fullscreen: no frame behind it took focus"
+          (check "fullscreen: no window behind it took focus"
                  (member c focused) nil)
           ;; A minimized fullscreen window hides nothing
           (setf (window-minimized-p d) t)
@@ -248,17 +289,120 @@
           (setf (window-minimized-p d) nil
                 (window-fullscreen-p d) nil)
           ;; A fullscreen float holds no frame
-          (let ((f (new-window :f right)))
-            (setf (window-floating-p f) t
-                  (window-fullscreen-p f) t
-                  *selected-output* nil)
+          (let ((f (new-float :f right :fullscreen t)))
+            (setf *selected-output* nil)
             (focus-only b)
             (check "fullscreen float: fnext lands on the float"
                    (progn (fnext) (focus-name)) :f)
             (check "fullscreen float: the keyboard output follows"
                    (eq *selected-output* right) t)
             (check "fullscreen float: fnext then leaves the output"
-                   (progn (fnext) (focus-name)) :a))))
+                   (progn (fnext) (focus-name)) :a)
+            (remhash (window-proxy f) *windows*))))
+
+      ;; --- a fullscreen window its frame does not show: the right
+      ;; output's first frame holds n, then w (flagged fullscreen),
+      ;; and shows n ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (a (new-window :a left)) (b (new-window :b left))
+             (n (new-window :n right)) (w (new-window :w right))
+             (c (new-window :c right)))
+        (two-frames left a b)
+        (let ((shared (first (two-frames right n c))))
+          (setf (frame-windows shared) (list n w)
+                (window-frame w) shared
+                (window-fullscreen-p w) t)
+          (focus-only b)
+          (check "hidden fullscreen: setup, the frame shows n"
+                 (eq (frame-current-window shared) n) t)
+          (check "hidden fullscreen: its output keeps its frame stops"
+                 (loop repeat 3 do (fnext) collect (focus-name))
+                 '(:n :c :a))
+          (check "hidden fullscreen: the hidden window never took focus"
+                 (member w focused) nil)))
+
+      ;; --- a fullscreen float on a floating workspace is a stop ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (mid (new-output :mid 1280))
+             (right (new-output :right 2560))
+             (a (new-window :a left)) (b (new-window :b left))
+             (fl (new-float :fl mid))
+             (c (new-window :c right)))
+        (new-float :fs mid :fullscreen t)
+        (two-frames left a b)
+        (set-workspace-tree mid 1 '((0 0 640 800) (640 0 640 800)) '())
+        (setf (gethash (frame-key mid 1) *workspace-types*) :floating)
+        (one-frame right c)
+        (focus-only b)
+        (check "floating with a fullscreen float: fnext lands on the float"
+               (progn (fnext) (focus-name)) :fs)
+        (check "floating with a fullscreen float: fnext then leaves the output"
+               (progn (fnext) (focus-name)) :c)
+        (check "floating with a fullscreen float: fprev lands on the float"
+               (progn (fprev) (focus-name)) :fs)
+        (check "floating with a fullscreen float: the other float never took focus"
+               (member fl focused) nil))
+
+      ;; --- expose open on the middle output ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (mid (new-output :mid 1280))
+             (right (new-output :right 2560))
+             (a (new-window :a left)) (b (new-window :b left))
+             (m1 (new-window :m1 mid)) (m2 (new-window :m2 mid))
+             (c (new-window :c right)))
+        (two-frames left a b)
+        (two-frames mid m1 m2)
+        (one-frame right c)
+        (focus-only m1)
+        (enter-expose)
+        (check "expose: setup, expose is open"
+               (and *expose-active* t) t)
+        (check "expose: it records the output it is open on"
+               (eq (expose-output-now) mid) t)
+        (focus-only b)
+        (check "expose: fnext passes over the exposed output only"
+               (progn (fnext) (focus-name)) :c)
+        (check "expose: fprev passes over the exposed output only"
+               (progn (fprev) (focus-name)) :b)
+        (check "expose: no exposed window took focus"
+               (intersection focused (list m1 m2)) nil)
+        (expose-restore)
+        (setf *prefix-mode-active* nil)
+        (check "expose: closing it clears the recorded output"
+               (expose-output-now) nil)
+        (focus-only b)
+        (check "expose: after it closes, its output has stops again"
+               (progn (fnext) (focus-name)) :m1))
+
+      ;; --- focus on a window that is no stop ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (a (new-window :a left)) (b (new-window :b left))
+             (c (new-window :c right)) (d (new-window :d right))
+             (dialog (new-float :dialog right)))
+        (two-frames left a b)
+        (two-frames right c d)
+        (setf (gethash (frame-key right 1) *current-frames*)
+              (window-frame c))
+        (focus-only dialog)
+        (check "focus on a float: fnext lands on its output's first stop"
+               (progn (fnext) (focus-name)) :c)
+        (focus-only dialog)
+        (check "focus on a float: fprev lands on its output's last stop"
+               (progn (fprev) (focus-name)) :d)
+        ;; The float above a fullscreen window
+        (setf (window-fullscreen-p d) t)
+        (focus-only dialog)
+        (check "float above a fullscreen window: fnext lands on it"
+               (progn (fnext) (focus-name)) :d)
+        (focus-only dialog)
+        (check "float above a fullscreen window: fprev lands on it"
+               (progn (fprev) (focus-name)) :d))
 
       ;; --- (:frames (:cycle-skips-empty t)) across outputs:
       ;; [a | empty] on the left, [empty | c] on the right ---
@@ -277,12 +421,15 @@
                  '(t t :c))
           (configure '(:frames (:cycle-skips-empty t)))
           (focus-only a)
-          (check "cycle-skips-empty: fnext passes empty frames on both outputs"
-                 (progn (fnext) (focus-name)) :c)
-          (check "cycle-skips-empty: fnext wraps to the first output"
-                 (progn (fnext) (focus-name)) :a)
-          (check "cycle-skips-empty: fprev passes empty frames too"
-                 (progn (fprev) (focus-name)) :c)
+          (setf cleared 0)
+          (check "cycle-skips-empty: fnext from a reaches c's frame directly"
+                 (eq (fnext) (second right-leaves)) t)
+          (check "cycle-skips-empty: fnext from c reaches a's frame directly"
+                 (eq (fnext) (first left-leaves)) t)
+          (check "cycle-skips-empty: fprev from a reaches c's frame directly"
+                 (eq (fprev) (second right-leaves)) t)
+          (check "cycle-skips-empty: keyboard focus never cleared"
+                 cleared 0)
           (configure '(:frames (:cycle-skips-empty nil)))))
 
       ;; --- a floating workspace between two tiled outputs ---
@@ -291,19 +438,18 @@
              (mid (new-output :mid 1280))
              (right (new-output :right 2560))
              (a (new-window :a left)) (b (new-window :b left))
-             (fl (new-window :fl mid))
+             (fl (new-float :fl mid))
              (c (new-window :c right)))
         (two-frames left a b)
         (set-workspace-tree mid 1 '((0 0 640 800) (640 0 640 800)) '())
-        (setf (gethash (frame-key mid 1) *workspace-types*) :floating
-              (window-floating-p fl) t)
+        (setf (gethash (frame-key mid 1) *workspace-types*) :floating)
         (one-frame right c)
         (focus-only b)
         (check "floating workspace: fnext passes over it"
                (progn (fnext) (focus-name)) :c)
         (check "floating workspace: fprev passes over it"
                (progn (fprev) (focus-name)) :b)
-        (check "floating workspace: no stop focused its window"
+        (check "floating workspace: its window never took focus"
                (member fl focused) nil))
 
       ;; --- o in the prefix map ---
@@ -329,14 +475,15 @@
                      *default-prefix-map*)
                  t)
           (focus-only a)
-          (check "o under the default escape runs fnext across outputs"
+          (check "o under the default prefix key runs fnext across outputs"
                  (press-o) :c)
           (set-prefix-key "C-'")
-          (check "set-prefix-key moves the escape to the prefix map"
+          (check "set-prefix-key binds the new prefix key to the prefix map"
                  (key-binding 39 '(:ctrl)) '*prefix-map*)
-          (check "o still resolves after the escape moves"
+          (check "o still resolves after the prefix key moves"
                  (keymap-binding-doc *prefix-map* o) "next frame")
-          (check "o after the escape moves runs fnext"
+          (focus-only c)
+          (check "o after the prefix key moves runs fnext"
                  (press-o) :a)
           (set-prefix-key "C-t"))))
 
