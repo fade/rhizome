@@ -6,7 +6,8 @@
 ;;; greyscale or for an operator who cannot tell the two hues apart.
 ;;; *state-cues* holds the pairs as plain data (keywords, numbers,
 ;;; and lists only) so tools outside the image can read it too; the
-;;; drawing sites take their flags and widths from it.
+;;; drawing sites take their flags and widths from it, except that a
+;;; configured (:theme :border-raw-width) overrides the raw width.
 
 (in-package #:rhizome)
 
@@ -61,7 +62,7 @@
     (:window-raw
      :against :window-focused
      :elements (:border-raw :border-focused)
-     :cues ((:width 4 2))))
+     :cues ((:width 3 2))))
   "Each drawn state against the state it is read against, as
 (STATE :against OTHER :elements (ELEMENT OTHER-ELEMENT)
        :cues ((ATTRIBUTE STATE-VALUE OTHER-VALUE) ...)).
@@ -110,6 +111,22 @@ draw: :bold, :underline, :dot, and :pill, each T when present."
   "The window border width in pixels: the focused width when
 FOCUSED-P, the unfocused width otherwise."
   (state-cue (if focused-p :window-focused :window-unfocused) :width))
+
+(defparameter *raw-border-max-width* 16
+  "The widest raw window border in pixels that (:theme
+:border-raw-width) can set.")
+
+(defun raw-border-width ()
+  "The raw window border width in pixels: (:theme :border-raw-width)
+when it is a positive integer, capped at *raw-border-max-width*, else
+the :window-raw width in *state-cues*. Never less than the focused
+width plus 1, so a raw window differs from a focused one by width as
+well as colour."
+  (let ((configured (config-getf '(:theme) :border-raw-width)))
+    (max (1+ (border-width t))
+         (if (and (integerp configured) (plusp configured))
+             (min configured *raw-border-max-width*)
+             (state-cue :window-raw :width)))))
 
 (defun state-pair-report (&key (table *state-cues*))
   "One plist per pair in TABLE under the active theme:

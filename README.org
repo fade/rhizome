@@ -1277,11 +1277,13 @@ two colours apart:
 | hovered bar module         | other modules         | a rounded fill under the pointer    |
 | focused output's bar       | other outputs' bars   | 1.5 px outline against 1 px         |
 | screen capture in progress | no capture            | the =REC= marker                    |
-| raw window                 | focused window        | 4 px border against 2 px, and =RAW= |
+| raw window                 | focused window        | 3 px border against 2 px, and =RAW= |
 
 =*state-cues*= in =cues.lisp= holds these pairs as data, and the
-drawing code takes its widths and text styles from it. A theme can
-change any colour without removing a cue. =(rhizome::hue-only-state-pairs)=
+drawing code takes its widths and text styles from it, except that a
+configured =(:theme :border-raw-width)= overrides the raw width. A
+theme can change any colour without removing a cue.
+=(rhizome::hue-only-state-pairs)=
 returns the pairs that differ in colour alone under the active theme,
 which is NIL for every shipped theme.
 
@@ -1528,12 +1530,23 @@ raw mode, give its window rule =:raw t=:
   '(:window-rules ((:match "remote-viewer" :raw t))))
 #+end_src
 
-A raw window has a 4 px border in the =:border-raw= theme element
+A raw window has a 3 px border in the =:border-raw= theme element
 (derived from the =:warning= role) where a focused window has 2 px.
-While the focused window is raw, the status bar shows a bold =RAW=
-marker at the start of its left segment; place =:raw= in a bar segment
-to put the marker somewhere else. Moving focus to another window
-restores the normal grabs, and closing a raw window drops its state.
+=(:theme :border-raw-width)= sets the width, up to 16 px. A border set
+no wider than the focused border draws 1 px wider than it, so a raw
+window never differs from a focused one by colour alone. While the
+focused window is raw, the status bar shows a bold =RAW= marker at
+the start of its left segment; place =:raw= in a bar segment to put
+the marker somewhere else. The marker takes the =:raw-marker= element, which also follows
+=:warning=, so a dimmer border colour leaves the marker as it is:
+
+#+begin_src lisp
+(rhizome:configure
+  '(:theme (:border-raw-width 4 :elements (:border-raw "#8a7800"))))
+#+end_src
+
+Moving focus to another window restores the normal grabs, and closing a
+raw window drops its state.
 
 ** Pseudo-shadows on floats (decorations)
 
