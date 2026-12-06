@@ -76,6 +76,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              stall-watchdog \
              workspace-number-output \
              bar-active-screen \
+             config-reload-safety \
              compile-clean
 
 .PHONY: all build test install docs clean help

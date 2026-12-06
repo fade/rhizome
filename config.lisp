@@ -426,33 +426,391 @@ query returns the candidates unchanged."
                 ((fuzzy-match-p query c) (push c fuzzy))))
         (nconc (nreverse direct) (nreverse fuzzy)))))
 
+;;; --- Config loads leave rhizome's code alone ---
+;;;
+;;; A config file may call asdf:load-system on a system that depends
+;;; on rhizome. Recompiling rhizome inside the running window manager
+;;; can fail halfway and leaves a mix of old and new code, so for the
+;;; length of a config load rhizome and every system it depends on are
+;;; immutable to ASDF: their definitions are not re-read and their
+;;; files are neither compiled nor loaded. Every other system, the
+;;; user's own included, loads and reloads as usual.
+
+(defvar *config-load-frozen-roots* '("rhizome")
+  "Names of the systems a config load never rebuilds. Every loaded
+system they depend on, directly or not, is frozen with them.")
+
+(defvar *config-load-frozen-systems* nil
+  "EQUAL hash set of the system names frozen for the config load in
+progress; NIL outside a config load.")
+
+(defvar *config-load-reached-systems* nil
+  "Names of the frozen systems ASDF looked up during the config load in
+progress, newest first.")
+
+(defun add-registered-primaries (set)
+  "Add to the EQUAL hash set SET the primary system of each secondary
+system named in it, when ASDF has that primary registered. Return SET.
+ASDF looks a secondary system's primary up first, and an unfrozen
+primary whose definition file changed is read again from disk."
+  (loop for name in (loop for key being the hash-keys of set collect key)
+        for primary = (asdf:primary-system-name name)
+        when (and (string/= primary name) (asdf:registered-system primary))
+          do (setf (gethash primary set) t))
+  set)
+
+(defun loaded-dependency-closure (roots)
+  "Return an EQUAL hash set of the names of the loaded systems among
+ROOTS and every loaded system they depend on, directly or not. Only
+systems registered with ASDF are walked; no system definition is read
+from disk."
+  (let ((set (make-hash-table :test 'equal))
+        (loaded (make-hash-table :test 'equal))
+        (immutable (make-hash-table :test 'equal)))
+    (dolist (name (asdf:already-loaded-systems))
+      (setf (gethash name loaded) t
+            (gethash name immutable) t))
+    ;; immutable while walking, the primaries of loaded secondary
+    ;; systems included: dependency lookups answer from the registry
+    ;; instead of re-reading changed .asd files
+    (let ((asdf::*immutable-systems* (add-registered-primaries immutable)))
+      (labels ((walk (name)
+                 (let ((system (and (gethash name loaded)
+                                    (not (gethash name set))
+                                    (asdf:registered-system name))))
+                   (when system
+                     (setf (gethash name set) t)
+                     (dolist (spec (asdf:system-depends-on system))
+                       (let ((dependency
+                               (handler-case
+                                   (asdf::resolve-dependency-spec system spec)
+                                 (error () nil))))
+                         (when dependency
+                           (walk (asdf:component-name
+                                  (asdf:component-system dependency))))))))))
+        (dolist (root roots)
+          (walk (asdf:coerce-name root)))))
+    set))
+
+(defun frozen-systems-set ()
+  "Return an EQUAL hash set of the systems a config load freezes: the
+loaded dependency closure of *config-load-frozen-roots*, the
+registered primary system of each secondary system in it, and every
+system ASDF already holds as immutable."
+  (let ((set (add-registered-primaries
+              (loaded-dependency-closure *config-load-frozen-roots*)))
+        (immutable asdf::*immutable-systems*))
+    (when (hash-table-p immutable)
+      (maphash (lambda (name value)
+                 (setf (gethash name set) value))
+               immutable))
+    set))
+
+(defmethod asdf:find-system :around ((name string) &optional (error-p t))
+  "Record a lookup of a system frozen for the config load in progress."
+  (declare (ignore error-p))
+  (let ((frozen *config-load-frozen-systems*))
+    (when (and frozen (gethash name frozen))
+      (pushnew name *config-load-reached-systems* :test #'string=)))
+  (call-next-method))
+
+(defun system-changed-since-load-p (name)
+  "True when a source file of the loaded system NAME was written after
+the image loaded it."
+  (let ((system (asdf:registered-system name))
+        (load-op (asdf:make-operation 'asdf:load-op)))
+    (labels ((changed-p (component)
+               (typecase component
+                 (asdf:parent-component
+                  (some #'changed-p (asdf:component-children component)))
+                 (asdf:cl-source-file
+                  (let ((stamp (asdf::component-operation-time load-op component))
+                        (path (asdf:component-pathname component)))
+                    (and (realp stamp)
+                         path
+                         (probe-file path)
+                         (> (or (file-write-date path) 0) stamp)))))))
+      (and system (changed-p system)))))
+
+(defun call-with-rhizome-frozen (thunk)
+  "Call THUNK with the systems of frozen-systems-set frozen: ASDF does
+not re-read their definitions and neither compiles nor loads their
+files. Other systems load and reload as usual. Return THUNK's primary
+value and the sorted names of the frozen systems THUNK reached whose
+source changed after the image loaded them."
+  (let* ((frozen (frozen-systems-set))
+         (*config-load-frozen-systems* frozen)
+         (*config-load-reached-systems* nil)
+         (asdf::*immutable-systems* frozen)
+         (result (funcall thunk)))
+    (values result
+            (sort (remove-if-not #'system-changed-since-load-p
+                                 *config-load-reached-systems*)
+                  #'string<))))
+
+;;; --- Revisions, read from git's files ---
+
+(defun file-first-line (path)
+  "Return the first line of the file at PATH with surrounding
+whitespace trimmed, or NIL when it cannot be read."
+  (handler-case
+      (with-open-file (stream path :if-does-not-exist nil)
+        (when stream
+          (let ((line (read-line stream nil)))
+            (and line (string-trim '(#\Space #\Tab #\Return) line)))))
+    (error () nil)))
+
+(defun git-object-id-p (string)
+  "True when STRING is a full git object id: 40 or 64 hexadecimal
+digits."
+  (and (stringp string)
+       (member (length string) '(40 64))
+       (every (lambda (char) (digit-char-p char 16)) string)
+       t))
+
+(defun git-directories (directory)
+  "Return the git directory of the work tree at DIRECTORY and its
+common directory, which holds the shared refs of a linked worktree.
+Both are the .git directory in an ordinary checkout. Return NIL when
+DIRECTORY has no .git directory or .git file."
+  (let* ((directory (uiop:ensure-directory-pathname directory))
+         (dot-git (uiop:merge-pathnames* ".git/" directory))
+         (git-dir
+           (if (uiop:directory-exists-p dot-git)
+               dot-git
+               (let ((line (file-first-line
+                            (uiop:merge-pathnames* ".git" directory))))
+                 (when (and line (uiop:string-prefix-p "gitdir:" line))
+                   (uiop:ensure-directory-pathname
+                    (uiop:merge-pathnames*
+                     (uiop:parse-native-namestring
+                      (string-trim " " (subseq line 7)))
+                     directory)))))))
+    (when git-dir
+      (let ((common (file-first-line
+                     (uiop:merge-pathnames* "commondir" git-dir))))
+        (values git-dir
+                (if common
+                    (uiop:ensure-directory-pathname
+                     (uiop:merge-pathnames*
+                      (uiop:parse-native-namestring common) git-dir))
+                    git-dir))))))
+
+(defun git-packed-ref (common-dir ref)
+  "Return the object id packed-refs in COMMON-DIR holds for REF, or
+NIL."
+  (handler-case
+      (with-open-file (stream (uiop:merge-pathnames* "packed-refs" common-dir)
+                              :if-does-not-exist nil)
+        (when stream
+          (loop for line = (read-line stream nil)
+                while line
+                do (let ((space (position #\Space line)))
+                     (when (and space
+                                (string= ref (string-trim
+                                              '(#\Return)
+                                              (subseq line (1+ space)))))
+                       (return (subseq line 0 space)))))))
+    (error () nil)))
+
+(defun git-head-revision (directory)
+  "Return the object id HEAD names in the git work tree at DIRECTORY,
+read from git's files, or NIL when it cannot be read."
+  (multiple-value-bind (git-dir common-dir) (git-directories directory)
+    (let ((head (and git-dir
+                     (file-first-line (uiop:merge-pathnames* "HEAD" git-dir)))))
+      (cond ((null head) nil)
+            ((uiop:string-prefix-p "ref:" head)
+             (let* ((ref (string-trim " " (subseq head 4)))
+                    (relative (uiop:parse-unix-namestring ref))
+                    (id (or (file-first-line
+                             (uiop:merge-pathnames* relative git-dir))
+                            (file-first-line
+                             (uiop:merge-pathnames* relative common-dir))
+                            (git-packed-ref common-dir ref))))
+               (and (git-object-id-p id) (string-downcase id))))
+            ((git-object-id-p head) (string-downcase head))))))
+
+(defun rhizome-checkout-revision ()
+  "Return the object id of HEAD in the git work tree rhizome's system
+definition lives in, or NIL when it cannot be read."
+  (let ((system (asdf:registered-system "rhizome")))
+    (and system
+         (handler-case
+             (git-head-revision (asdf:system-source-directory system))
+           (error () nil)))))
+
+(defvar *rhizome-revision* (rhizome-checkout-revision)
+  "Object id of the rhizome checkout's HEAD when this image first loaded
+rhizome, or NIL when it could not be read. Reloading this file keeps
+the value.")
+
+(defun changed-systems-notice (names)
+  "Return the notice line for the frozen systems NAMES whose source
+changed since the image loaded them. rhizome is named with the
+revision running and the revision checked out, each \"unknown\" when
+it cannot be read."
+  (flet ((short (revision)
+           (if revision
+               (subseq revision 0 (min 12 (length revision)))
+               "unknown")))
+    (format nil "changed since start, not reloaded: ~{~A~^, ~}; ~
+a restart picks them up"
+            (mapcar (lambda (name)
+                      (if (string= name "rhizome")
+                          (format nil "rhizome (running ~A, checkout ~A)"
+                                  (short *rhizome-revision*)
+                                  (short (rhizome-checkout-revision)))
+                          name))
+                    names))))
+
+;;; --- Config load notices ---
+
+(defvar *pending-config-notice* nil
+  "Text of a config notice posted before the window manager connected,
+for show-pending-config-notice; NIL when there is none.")
+
+(defvar *config-load-failure-notice*
+  "config load failed partway, bindings made before the error are active"
+  "Notice text for a config load that signals an error, followed by the
+first line of the condition. The startup load undoes nothing, so this
+default states that the file was applied up to the error. reload-config
+binds it for the reload's load.")
+
+(defun message-window-ready-p ()
+  "True when show-message can draw: the compositor, shared memory, and
+layer shell globals are all bound. Otherwise show-message only logs."
+  (flet ((bound-value (symbol)
+           (and (boundp symbol) (symbol-value symbol))))
+    (and (bound-value '*compositor*)
+         (bound-value '*shm*)
+         (bound-value '*layer-shell*)
+         t)))
+
+(defun post-config-notice (text)
+  "Show TEXT in the message window until it is dismissed or replaced,
+and log it once. While the message window cannot draw, as before the
+window manager connects, also hold TEXT for
+show-pending-config-notice. In the bar process, only log it."
+  (cond ((and (boundp '*bar-process-mode*)
+              (symbol-value '*bar-process-mode*))
+         (format t "~&; Rhizome: ~A~%" text))
+        (t
+         (if (message-window-ready-p)
+             (format t "~&; Rhizome: ~A~%" text)
+             (setf *pending-config-notice* text))
+         (when (fboundp 'show-message)
+           (funcall 'show-message text nil))))
+  text)
+
+(defun show-pending-config-notice ()
+  "Show the config notice held from before the message window could
+draw, until it is dismissed or replaced. Keep holding it while the
+window still cannot draw; post-config-notice has already logged it."
+  (let ((text *pending-config-notice*))
+    (when (and text (message-window-ready-p))
+      (setf *pending-config-notice* nil)
+      (when (fboundp 'show-message)
+        (funcall 'show-message text nil)))))
+
+(defun condition-first-line (condition)
+  "Return the first line of CONDITION's report, printed without the
+pretty printer; the condition's type name when the report signals."
+  (let* ((text (or (ignore-errors
+                     (let ((*print-pretty* nil))
+                       (princ-to-string condition)))
+                   (string (type-of condition))))
+         (end (position #\Newline text)))
+    (string-trim " " (subseq text 0 end))))
+
+;; Redefinable: callers in this file must not rely on the return type
+;; the compiler derives from the definition below.
+(declaim (notinline load-user-config))
+
 (defun load-user-config ()
   "Load the user's config file if it exists. The default keymaps are
 built first, so a user binding inside a default sub-keymap, or through
 the prefix key, extends the default instead of replacing it. The load
 IS the :config source - whatever registers inside (rules, keybindings)
 files under :config, whether from the startup load, a
-reload-config, or a direct call."
+reload-config, or a direct call.
+
+rhizome and the systems it depends on stay frozen for the length of
+the load (see call-with-rhizome-frozen). One notice reports a load that
+signals an error (see *config-load-failure-notice*), and names each
+frozen system the load reached whose source changed since the image
+loaded it.
+
+Return :LOADED after a clean load, NIL without a config file, or
+:FAILED and the condition when the load signals an error."
   (when (fboundp 'ensure-default-keybindings)
     (funcall 'ensure-default-keybindings))
   (let ((*current-source* :config)
         (path (config-pathname)))
     (when (probe-file path)
       (format t "~&; Rhizome: loading config from ~A~%" path)
-      (handler-case
-          (load path)
-        (error (e)
-          (format t "~&; Rhizome: error loading config: ~A~%" e))))))
+      (multiple-value-bind (condition changed)
+          (call-with-rhizome-frozen
+           (lambda ()
+             (handler-case (progn (load path) nil)
+               (error (e)
+                 (format t "~&; Rhizome: error loading config: ~A~%" e)
+                 e))))
+        (let ((lines
+                (append
+                 (when condition
+                   (list (format nil "~A: ~A"
+                                 *config-load-failure-notice*
+                                 (condition-first-line condition))))
+                 (when changed
+                   (list (changed-systems-notice changed))))))
+          (when lines
+            (post-config-notice (format nil "~{~A~^~%~}" lines))))
+        (if condition
+            (values :failed condition)
+            :loaded)))))
 
 (defun reload-config ()
-  (setf *config* (default-config))
-  ;; Counts set by add-workspace and remove-workspace end here
-  (when (fboundp 'clear-workspace-count-overrides)
-    (funcall 'clear-workspace-count-overrides))
-  (reset-config-source)
-  (when (fboundp 'clear-theme-cache)
-    (funcall 'clear-theme-cache))
-  (let ((*current-source* :config))
-    (load-user-config))
-  (apply-config)
-  *config*)
+  "Re-read the config file as the :config source, starting from the
+defaults, and apply the result. Return *config*.
+
+When the load signals an error or is left by a non-local exit, a
+notice says the previous bindings were kept, and these return to their
+state before the reload:
+  the :config keybindings
+  the :config window rules
+  *config*
+  the workspace counts set at runtime
+
+A partially loaded file can also set global variables, add hooks, and
+define commands. None of these is undone."
+  (let ((previous-config (copy-tree *config*))
+        (previous-source (snapshot-config-source))
+        (previous-counts (when (fboundp 'workspace-count-overrides-snapshot)
+                           (funcall 'workspace-count-overrides-snapshot)))
+        (status :unfinished))
+    (unwind-protect
+         (progn
+           (setf *config* (default-config))
+           ;; Counts set by add-workspace and remove-workspace end here
+           (when (fboundp 'clear-workspace-count-overrides)
+             (funcall 'clear-workspace-count-overrides))
+           (reset-config-source)
+           (when (fboundp 'clear-theme-cache)
+             (funcall 'clear-theme-cache))
+           (setf status (let ((*current-source* :config)
+                              (*config-load-failure-notice*
+                                "config load failed, previous bindings kept"))
+                          (load-user-config))))
+      ;; every way out: a failed load, or one left by a non-local exit
+      (unwind-protect
+           (when (member status '(:failed :unfinished))
+             (setf *config* previous-config)
+             (restore-config-source previous-source)
+             (when previous-counts
+               (funcall 'restore-workspace-count-overrides previous-counts)))
+        (apply-config)
+        (when (eq status :unfinished)
+          (post-config-notice
+           "config load failed, previous bindings kept: the load did not finish"))))
+    *config*))
