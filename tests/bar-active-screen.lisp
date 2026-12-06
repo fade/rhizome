@@ -689,6 +689,108 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
                     (plusp (as-alpha ptr w (- pad 2) (- pad 2))) t)))
       (cffi:foreign-free ptr))))
 
+(as-case "glow work does not grow with the bar's width"
+  (as-config '(:active-screen t :active-glow t))
+  (setf *as-snapshot* *as-two-heads*)
+  (flet ((glow-evaluations (width)
+           ;; bar-glow-alpha calls for one static paint of a WIDTH x 34
+           ;; lit body on the glow-padded surface
+           (let* ((pad (bar-glow-pad))
+                  (w (+ width (* 2 pad))) (h (+ 34 (* 2 pad)))
+                  (ptr (cffi:foreign-alloc :uint32 :count (* w h)))
+                  (real (symbol-function 'bar-glow-alpha))
+                  (calls 0))
+             (unwind-protect
+                  (with-as-stubs ((bar-glow-alpha
+                                   (lambda (d radius peak)
+                                     (incf calls)
+                                     (funcall real d radius peak))))
+                    (let ((*bar-render-registry-name* 10))
+                      (bar-paint-static ptr (bar-static-spec w h pad t))))
+               (cffi:foreign-free ptr))
+             calls)))
+    (let ((narrow (glow-evaluations 400))
+          (wide (glow-evaluations 1600)))
+      (as-ok "control: a lit bar evaluates the glow"
+             (plusp narrow) t)
+      (as-ok (format nil "a 1600 px bar evaluates the glow as often as a 400 px bar (~D, ~D)"
+                     narrow wide)
+             (= narrow wide) t))))
+
+(defun as-paint-static-every-pixel (ptr spec)
+  "Paint SPEC into the buffer at PTR as bar-paint-static does, but
+compute the coverage and the glow afresh for every pixel. The
+reference for the reuse in bar-paint-static."
+  (destructuring-bind (&key width height pad radius alpha background outline
+                         outline-width glow glow-radius glow-strength
+                         &allow-other-keys)
+      spec
+    (destructuring-bind (br bg bb) background
+      (destructuring-bind (orr og ob) outline
+        (let ((bw (float (- width (* 2 pad)) 1.0))
+              (bh (float (- height (* 2 pad)) 1.0))
+              (rad (float radius 1.0))
+              (ow (float outline-width 1.0))
+              (fpad (float pad 1.0))
+              (grad (float glow-radius 1.0))
+              (peak (* 255.0 (float (or glow-strength *bar-glow-strength*)
+                                    1.0)))
+              (body (rounded-surface-pixel 255 0 br bg bb orr og ob alpha))
+              (edge (rounded-surface-pixel 255 255 br bg bb orr og ob alpha)))
+          (dotimes (y height)
+            (let ((cy (- (+ (float y 1.0) 0.5) fpad)))
+              (dotimes (x width)
+                (let* ((d (rounded-rect-distance
+                           (- (+ (float x 1.0) 0.5) fpad) cy bw bh rad))
+                       (f (edge-coverage d))
+                       (fi (round (* 255 f)))
+                       (si (if (plusp ow)
+                               (round (* 255 (- f (edge-coverage (+ d ow)))))
+                               0))
+                       (pixel (cond ((zerop fi) 0)
+                                    ((and (= fi 255) (zerop si)) body)
+                                    ((and (= fi 255) (= si 255)) edge)
+                                    (t (rounded-surface-pixel
+                                        fi si br bg bb orr og ob alpha)))))
+                  (when (and glow (< fi 255))
+                    (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
+                                   (round (* (bar-glow-alpha d grad peak)
+                                             (- 1.0 f))))))
+                      (when (plusp ga)
+                        (destructuring-bind (gr gg gb) glow
+                          (setf pixel (+ pixel
+                                         (make-argb gr gg gb :alpha ga)))))))
+                  (put-pixel-argb ptr width height x y pixel))))))))))
+
+(as-case "reused glow pixels match a per-pixel paint"
+  (as-config '(:active-screen t :active-glow t))
+  (setf *as-snapshot* *as-two-heads*)
+  (let ((pad (bar-glow-pad)))
+    (as-ok "control: the bar is padded for the glow" (plusp pad) t)
+    (dolist (width '(400 1600))
+      (dolist (radius '(10 20))
+        ;; radius 20 is more than half the 34 px body
+        (let* ((w (+ width (* 2 pad))) (h (+ 34 (* 2 pad)))
+               (spec (list* :radius radius
+                            (let ((*bar-render-registry-name* 10))
+                              (bar-static-spec w h pad t))))
+               (fast (cffi:foreign-alloc :uint32 :count (* w h)
+                                                 :initial-element 0))
+               (slow (cffi:foreign-alloc :uint32 :count (* w h)
+                                                 :initial-element #xFFFFFFFF)))
+          (unwind-protect
+               (progn
+                 (as-ok (format nil "control: the ~D px, radius ~D spec has a glow"
+                                width radius)
+                        (and (getf spec :glow) t) t)
+                 (bar-paint-static fast spec)
+                 (as-paint-static-every-pixel slow spec)
+                 (as-ok (format nil "~D px bar, radius ~D: reused pixels match a per-pixel paint"
+                                width radius)
+                        (as-buffers-equal-p fast slow (* w h)) t))
+            (cffi:foreign-free fast)
+            (cffi:foreign-free slow)))))))
+
 ;;; --- The static cache ---
 
 (as-case "static cache"
