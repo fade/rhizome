@@ -55,6 +55,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              shadow \
              prompt-popup \
              raw-mode \
+             raw-border \
              idle-wait \
              frame-pacing \
              workspace-slide \

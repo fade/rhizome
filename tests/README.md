@@ -530,6 +530,13 @@ stubbed river requests. Run with:
   sbcl that starts), exits without starting the window manager when
   one is missing, and otherwise logs the rhizome source tree and hands
   over to river-init.
+- `raw-border.lisp` - a raw window's border is 3 px by default and
+  `(:theme :border-raw-width)` sets it, up to 16 px; a width that is
+  not wider than the focused border is raised to the focused width
+  plus 1, and one that is not a positive integer gives the default.
+  The bar's
+  `RAW` marker takes the `:raw-marker` element, which follows the
+  `:warning` role and keeps its colour when `:border-raw` changes.
 - `sequence-finish.lisp` - a manage or render step that signals an
   error is logged by name, the remaining steps still run, and
   manage_finish / render_finish is sent exactly once, so the sequence

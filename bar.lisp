@@ -225,12 +225,12 @@ from the snapshot's top-level fields (a WM without :screens)."
                 :occupied (getf snapshot :occupied))))))
 
 (defun bar-module-raw ()
-  "A bold RAW marker in the :border-raw colour while the focused window
+  "A bold RAW marker in the :raw-marker colour while the focused window
 is in raw mode (the snapshot's :raw flag), else \"\". While shown it
 leads the left segment unless the bar configuration places :raw
 itself."
   (if (getf (bar-snapshot) :raw)
-      (list (list* "RAW" (theme-color :border-raw) '(:bold t)))
+      (list (list* "RAW" (theme-color :raw-marker) '(:bold t)))
       ""))
 
 (defun bar-module-echo ()

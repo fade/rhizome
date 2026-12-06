@@ -893,10 +893,10 @@ pre-multiplied values (see BORDER-RGBA32), not bytes."
   (eq (window-raw-state win) :raw))
 
 (defun window-border-width (win)
-  "WIN's border width in pixels: the :window-raw width while WIN is
-raw, else the focused or unfocused width from BORDER-WIDTH."
+  "WIN's border width in pixels: RAW-BORDER-WIDTH while WIN is raw,
+else the focused or unfocused width from BORDER-WIDTH."
   (if (window-raw-border-p win)
-      (state-cue :window-raw :width)
+      (raw-border-width)
       (border-width (window-focused-p win))))
 
 (defun window-border-rgba32 (win)

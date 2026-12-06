@@ -142,15 +142,26 @@ the action keys.
 
 Fonts and window borders.
 
-| Key                 | Type   | Default       | Applies                       | Effect                                                                  |
-|---------------------+--------+---------------+-------------------------------+-------------------------------------------------------------------------|
-| =:font-family=      | string | ="monospace"= | live; bar restart for the bar | Font family, resolved with =fc-match=.                                  |
-| =:font-size=        | pixels | =14=          | live; bar restart for the bar | Font size.                                                              |
-| =:focused-border=   | colour | ="#7aa2f7"=   | live                          | Border of the focused window; tint of float shadows and the focus glow. |
-| =:unfocused-border= | colour | ="#404040"=   | live                          | Border of the other windows.                                            |
+| Key                 | Type   | Default       | Applies                       | Effect                                                                                                                                                                      |
+|---------------------+--------+---------------+-------------------------------+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =:font-family=      | string | ="monospace"= | live; bar restart for the bar | Font family, resolved with =fc-match=.                                                                                                                                      |
+| =:font-size=        | pixels | =14=          | live; bar restart for the bar | Font size.                                                                                                                                                                  |
+| =:focused-border=   | colour | ="#7aa2f7"=   | live                          | Border of the focused window; tint of float shadows and the focus glow.                                                                                                     |
+| =:unfocused-border= | colour | ="#404040"=   | live                          | Border of the other windows.                                                                                                                                                |
+| =:border-raw-width= | pixels | =3= (unset)   | live                          | Border width of a window in raw mode, up to 16 px. A border set no wider than the focused border's 2 px draws 3 px wide; a value that is not a positive integer gives 3 px. |
 
 #+begin_src lisp
 (rhizome:configure '(:theme (:font-family "JetBrains Mono" :font-size 13)))
+#+end_src
+
+A window in raw mode draws its border in the =:border-raw= element, and
+the bar's =RAW= marker draws in the =:raw-marker= element. Both follow
+the =:warning= role, and each one is set on its own, so a dimmer
+border leaves the marker as it is:
+
+#+begin_src lisp
+(rhizome:configure '(:theme (:border-raw-width 4
+                             :elements (:border-raw "#8a7800"))))
 #+end_src
 
 * :launcher
