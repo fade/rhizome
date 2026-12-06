@@ -1159,8 +1159,9 @@ their display's workspace from the snapshot through it.")
 ;;; Under (:bar :active-screen t), with more than one output, the bar
 ;;; of the output holding keyboard focus takes a lit body and a wider
 ;;; outline, so it differs from the other bars in lightness and in
-;;; shape, not in hue alone. (:bar :active-glow t) adds a glow outside
-;;; the body. All three follow the one test in bar-ostate-active-p.
+;;; shape, not in hue alone. (:bar :active-glow t) adds a glow that
+;;; lights the pad under the body, and faintly its sides and top. All
+;;; three follow the one test in bar-ostate-active-p.
 
 (defun bar-active-screen-p (&optional (snapshot (bar-snapshot)))
   "True when the bar being rendered is on the output holding keyboard
@@ -1237,8 +1238,9 @@ reserved band."
           (+ height (* 2 pad))
           (+ (* 2 margin) height pad)))
 
-(defparameter *bar-glow-strength* 0.4
-  "Alpha of the active-screen glow at the bar's edge, 0.0 to 1.0.")
+(defparameter *bar-glow-strength* 0.5
+  "Alpha of the active-screen glow at the bar's bottom edge, 0.0 to 1.0.
+Beside and above the body the glow takes a third of it.")
 
 (defvar *bar-static-cache-enabled* t
   "When NIL, every bar render repaints the static layers instead of
@@ -1268,76 +1270,113 @@ while inactive."
           :glow-radius (max 0 (1- pad))
           :glow-strength *bar-glow-strength*)))
 
-(defun bar-glow-alpha (d radius peak)
+(defun bar-glow-below (cy d height corner)
+  "The BELOW argument of bar-glow-alpha, 0.0 to 1.0, for a point at row
+centre CY and D px outside a body of HEIGHT with corner radius CORNER:
+the sine of the point's angle under the level of the bottom corners'
+centres. 1.0 straight below the bottom edge, 0.0 beside or above the
+body."
+  (declare (type single-float cy d height corner))
+  (let ((reach (+ d corner)))
+    (if (plusp reach)
+        (max 0.0 (min 1.0 (/ (- cy (- height corner)) reach)))
+        0.0)))
+
+(defun bar-glow-alpha (d radius peak &optional (below 1.0))
   "Glow alpha (0.0 to 255.0) D px outside the bar body for a glow of
-RADIUS px peaking at PEAK: PEAK at the edge, falling off as a
-Gaussian with sigma RADIUS/3, and cut to 0.0 at RADIUS and beyond."
-  (declare (type single-float d radius peak))
-  (if (>= d radius)
+RADIUS px peaking at PEAK. BELOW, 0.0 to 1.0, is how far under the body
+the point lies: 1.0 straight below its bottom edge, 0.0 beside or above
+it, between the two round the bottom corners.
+Straight below, the alpha is PEAK at the edge and falls as the square of
+the distance left to RADIUS + 0.5, reaching 0.0 with no slope at the
+pad's outermost row, so the fade ends without an edge. Beside and above
+the body the glow takes a third of PEAK and half that reach; BELOW
+blends the two. 0.0 when RADIUS is not positive."
+  (declare (type single-float d radius peak below))
+  (if (<= radius 0.0)
       0.0
-      (let ((sigma (/ radius 3.0))
+      (let ((reach (* (+ radius 0.5) (+ 0.5 (* 0.5 below))))
             (x (max d 0.0)))
-        (* peak (exp (- (/ (* x x) (* 2.0 sigma sigma))))))))
+        (if (>= x reach)
+            0.0
+            (let ((u (- 1.0 (/ x reach))))
+              (* peak (+ (/ 1.0 3.0) (* (/ 2.0 3.0) below)) u u))))))
+
+(defun bar-glow-onto (pixel d f cy height corner radius peak glow)
+  "PIXEL, a premultiplied ARGB pixel at fill coverage F, with the glow
+colour GLOW, a list (R G B), added at the alpha bar-glow-alpha gives a
+glow of RADIUS px peaking at PEAK, for a point at row centre CY and D
+px outside a body of HEIGHT with corner radius CORNER.
+A function of its own, not inlined: the per-pixel loop of
+bar-paint-static runs slower with this code in its body."
+  (destructuring-bind (gr gg gb) glow
+    (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
+                   (round (* (bar-glow-alpha d radius peak
+                                             (bar-glow-below cy d height corner))
+                             (- 1.0 f))))))
+      (if (plusp ga)
+          ;; Packed add: the glow alpha is capped at 255 less the body
+          ;; alpha, and no premultiplied channel exceeds its alpha, so
+          ;; no channel carries into the next.
+          (+ pixel (make-argb gr gg gb :alpha ga))
+          pixel))))
 
 (defun bar-paint-static (ptr spec)
   "Paint the static layers SPEC describes (see bar-static-spec) into
 the buffer at PTR, writing every pixel: the body, inset by :pad, in
 :background under an :outline-width px :outline, both at :alpha, and
 outside the body the :glow colour falling off over :glow-radius px
-from :glow-strength at the edge.
+from :glow-strength at the bottom edge, fainter and shorter beside and
+above the body (see bar-glow-alpha).
 One distance field gives the body, outline, and glow coverage, so all
 three meet without a seam. Premultiplied.
-A pixel depends only on its distance from the body's edge, so the last
-pixel is reused while that distance repeats, which it does along the
-top and bottom edges: coverage and glow work grow with the body's
-height and corners, not its width."
+Within a row a pixel depends only on its distance from the body's
+edge, so the last pixel is reused while that distance repeats, which
+it does along the top and bottom edges: coverage and glow work grow
+with the body's height and corners, not its width."
   (destructuring-bind
       (&key width height pad radius alpha background outline outline-width glow
          glow-radius glow-strength &allow-other-keys)
       spec
     (destructuring-bind (br bg bb) background
       (destructuring-bind (orr og ob) outline
-        (destructuring-bind (&optional gr gg gb) glow
-          (let ((bw (float (- width (* 2 pad)) 1.0))
-                (bh (float (- height (* 2 pad)) 1.0))
-                (rad (float radius 1.0))
-                (ow (float outline-width 1.0))
-                (fpad (float pad 1.0))
-                (grad (float glow-radius 1.0))
-                (peak (* 255.0 (float (or glow-strength *bar-glow-strength*) 1.0)))
-                (body (rounded-surface-pixel 255 0 br bg bb orr og ob alpha))
-                (edge (rounded-surface-pixel 255 255 br bg bb orr og ob alpha))
-                (last-d nil)
-                (last-pixel 0))
-            (dotimes (y height)
-              (let ((cy (- (+ (float y 1.0) 0.5) fpad)))
-                (dotimes (x width)
-                  (let ((d (rounded-rect-distance (- (+ (float x 1.0) 0.5) fpad)
-                                                  cy bw bh rad)))
-                    (unless (eql d last-d)
-                      (let* ((f (edge-coverage d))
-                             (fi (round (* 255 f)))
-                             (si (if (plusp ow)
-                                     (round (* 255 (- f (edge-coverage (+ d ow)))))
-                                     0))
-                             (pixel (cond ((zerop fi) 0)
-                                          ((and (= fi 255) (zerop si)) body)
-                                          ((and (= fi 255) (= si 255)) edge)
-                                          (t (rounded-surface-pixel fi si br bg bb
-                                                                    orr og ob alpha)))))
-                        (when (and glow (< fi 255))
-                          (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
-                                         (round (* (bar-glow-alpha d grad peak)
-                                                   (- 1.0 f))))))
-                            (when (plusp ga)
-                              ;; Packed add: the glow alpha is capped at 255
-                              ;; less the body alpha, and no premultiplied
-                              ;; channel exceeds its alpha, so no channel
-                              ;; carries into the next.
-                              (setf pixel (+ pixel (make-argb gr gg gb :alpha ga))))))
-                        (setf last-d d
-                              last-pixel pixel)))
-                    (put-pixel-argb ptr width height x y last-pixel)))))))))))
+        (let* ((bw (float (- width (* 2 pad)) 1.0))
+               (bh (float (- height (* 2 pad)) 1.0))
+               (rad (float radius 1.0))
+               (corner (max 0.0 (min rad (* 0.5 bw) (* 0.5 bh))))
+               (ow (float outline-width 1.0))
+               (fpad (float pad 1.0))
+               (grad (float glow-radius 1.0))
+               (peak (* 255.0 (float (or glow-strength *bar-glow-strength*) 1.0)))
+               (body (rounded-surface-pixel 255 0 br bg bb orr og ob alpha))
+               (edge (rounded-surface-pixel 255 255 br bg bb orr og ob alpha))
+               (last-d nil)
+               (last-pixel 0))
+          (dotimes (y height)
+            (let ((cy (- (+ (float y 1.0) 0.5) fpad)))
+              ;; the glow also depends on the row, so no pixel carries
+              ;; over from the row above
+              (setf last-d nil)
+              (dotimes (x width)
+                (let ((d (rounded-rect-distance (- (+ (float x 1.0) 0.5) fpad)
+                                                cy bw bh rad)))
+                  (unless (eql d last-d)
+                    (let* ((f (edge-coverage d))
+                           (fi (round (* 255 f)))
+                           (si (if (plusp ow)
+                                   (round (* 255 (- f (edge-coverage (+ d ow)))))
+                                   0))
+                           (pixel (cond ((zerop fi) 0)
+                                        ((and (= fi 255) (zerop si)) body)
+                                        ((and (= fi 255) (= si 255)) edge)
+                                        (t (rounded-surface-pixel fi si br bg bb
+                                                                  orr og ob alpha)))))
+                      (when (and glow (< fi 255))
+                        (setf pixel (bar-glow-onto pixel d f cy bh corner
+                                                   grad peak glow)))
+                      (setf last-d d
+                            last-pixel pixel)))
+                  (put-pixel-argb ptr width height x y last-pixel))))))))))
 
 (defun bar-free-static (state)
   "Release STATE's cached static layers and module scratch buffer."

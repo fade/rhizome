@@ -49,7 +49,7 @@
     (:bar-active
      :against :bar-inactive
      :elements (:bar-outline-active :bar-border)
-     :cues ((:width 2 1)))
+     :cues ((:width 1.5 1)))
     (:recording
      :against :not-recording
      :elements (:bar-recording :bar-background)
