@@ -240,9 +240,6 @@ the margin above the bar, the bar, and the margin below it."
 ;;; --- Non-hue cue ---
 
 (as-case "cue table"
-  (as-ok "the cue table gives the active bar 2 px and the inactive 1 px"
-         (list (state-cue :bar-active :width) (state-cue :bar-inactive :width))
-         '(2 1))
   (as-ok "no hue-only bar pair"
          (find :bar-active (hue-only-state-pairs) :key #'first)
          nil)
@@ -667,27 +664,106 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
          (let ((*bar-render-registry-name* 10))
            (setf *as-snapshot* *as-two-heads*)
            (bar-paint-static ptr (bar-static-spec w h pad t))
+           (let ((above (loop for y from (1- pad) downto 0
+                              collect (as-alpha ptr w (floor w 2) y)))
+                 (side (loop for x from (1- pad) downto 0
+                             collect (as-alpha ptr w x (floor h 2)))))
+             (as-ok (format nil "the glow lights the pad above the body faintly (~S)"
+                            above)
+                    (< 0 (first above) 50) t)
+             (as-ok (format nil "and beside it (~S)" side)
+                    (< 0 (first side) 50) t)
+             (as-ok "both fall off monotonically"
+                    (loop for ramp in (list above side)
+                          always (loop for (a b) on ramp while b always (>= a b)))
+                    t))
+           (as-ok "nothing is clipped at the padded edge: the outer ring is empty"
+                  (+ (loop for i below w
+                           sum (+ (as-alpha ptr w i 0)
+                                  (as-alpha ptr w i (1- h))))
+                     (loop for j below h
+                           sum (+ (as-alpha ptr w 0 j)
+                                  (as-alpha ptr w (1- w) j))))
+                  0)
+           (as-ok "the glow reaches round the bottom corner"
+                  (plusp (as-alpha ptr w (- pad 2) (+ (- h pad) 1))) t)
+           (as-ok "brighter there than round the top corner"
+                  (> (as-alpha ptr w (- pad 2) (+ (- h pad) 1))
+                     (as-alpha ptr w (- pad 2) (- pad 2)))
+                  t))
+      (cffi:foreign-free ptr))))
+
+(as-case "backlit glow"
+  ;; a lit 400x34 body at the default 8 px glow
+  (as-config '(:active-screen t :active-glow t :margin 20))
+  (setf *as-snapshot* *as-two-heads*)
+  (let* ((pad (bar-glow-pad))
+         (w (+ +as-width+ (* 2 pad))) (h (+ +as-height+ (* 2 pad)))
+         (ptr (cffi:foreign-alloc :uint32 :count (* w h) :initial-element 0)))
+    (unwind-protect
+         (let ((*bar-render-registry-name* 10))
+           (bar-paint-static ptr (bar-static-spec w h pad t))
+           (flet ((rows-sum (from below)
+                    (loop for y from from below below
+                          sum (loop for x below w sum (as-alpha ptr w x y)))))
+             (let ((above (rows-sum 0 pad))
+                   (under (rows-sum (+ pad +as-height+) h))
+                   (x (floor w 2)))
+               (as-ok (format nil "the glow under the body is at least 3 times the glow above it (~D, ~D)"
+                              under above)
+                      (>= under (* 3 above)) t)
+               (as-ok "the row under the body is more than twice as bright as the row over it"
+                      (> (as-alpha ptr w x (+ pad +as-height+))
+                         (* 2 (as-alpha ptr w x (1- pad))))
+                      t)))
            (let* ((x (floor w 2))
-                  (ramp (loop for y from (1- pad) downto 0
+                  (ramp (loop for y from (+ pad +as-height+) below h
                               collect (as-alpha ptr w x y)))
                   (steps (loop for (a b) on ramp while b collect (- a b))))
-             (as-ok "the glow lights the pad" (> (first ramp) 30) t)
-             (as-ok "the glow falls off monotonically"
+             (as-ok (format nil "under the centre the glow falls monotonically (~S)" ramp)
                     (every (lambda (s) (>= s 0)) steps) t)
-             (as-ok (format nil "no step between adjacent pixels exceeds 26 (~S)"
-                            ramp)
-                    (every (lambda (s) (<= s 26)) steps) t)
-             (as-ok "nothing is clipped at the padded edge: the outer ring is empty"
-                    (+ (loop for i below w
-                             sum (+ (as-alpha ptr w i 0)
-                                    (as-alpha ptr w i (1- h))))
-                       (loop for j below h
-                             sum (+ (as-alpha ptr w 0 j)
-                                    (as-alpha ptr w (1- w) j))))
-                    0)
-             (as-ok "the glow reaches round the corner"
-                    (plusp (as-alpha ptr w (- pad 2) (- pad 2))) t)))
-      (cffi:foreign-free ptr))))
+             (as-ok "no step between adjacent rows under the body exceeds 30"
+                    (every (lambda (s) (<= s 30)) steps) t)
+             (as-ok "the steps shrink outward, so the fade has no edge"
+                    (loop for (s next) on steps while next
+                          always (<= next (1+ s)))
+                    t)
+             (as-ok "the glow reaches 0 at the surface's last row"
+                    (car (last ramp)) 0)
+             (as-ok "its last lit row is faint"
+                    (<= (find-if #'plusp ramp :from-end t) 4) t)))
+      (cffi:foreign-free ptr)))
+  (as-config))
+
+(as-case "thin active ring"
+  (as-ok "the cue table gives the active bar a 1.5 px ring and the inactive 1 px"
+         (list (state-cue :bar-active :width) (state-cue :bar-inactive :width))
+         '(1.5 1))
+  (as-ok "no state pair is told apart by hue alone" (hue-only-state-pairs) nil)
+  (as-config '(:active-screen t :active-glow t :margin 20))
+  (setf *as-snapshot* *as-two-heads*)
+  (let* ((pad (bar-glow-pad))
+         (w (+ +as-width+ (* 2 pad))) (h (+ +as-height+ (* 2 pad)))
+         (ptr (cffi:foreign-alloc :uint32 :count (* w h) :initial-element 0)))
+    (unwind-protect
+         (let ((*bar-render-registry-name* 10)
+               (x (floor w 2))
+               (bottom (+ pad +as-height+ -1)))
+           (bar-paint-static ptr (bar-static-spec w h pad t))
+           (let ((edge (as-pixel ptr w x bottom))
+                 (inner (as-pixel ptr w x (1- bottom)))
+                 (body (as-pixel ptr w x (+ pad (floor +as-height+ 2)))))
+             (as-ok "the body's bottom row is full ring"
+                    (as-rgb ptr w x bottom) (as-rgb-list :bar-outline-active))
+             (as-ok "the row over it is part ring, part body"
+                    (list (= inner edge) (= inner body)) '(nil nil))))
+      (cffi:foreign-free ptr)))
+  (as-config))
+
+(as-case "a glow of radius 0"
+  (as-ok "has alpha 0 inside the body's edge"
+         (bar-glow-alpha -1.0 0.0 102.0) 0.0)
+  (as-ok "and at the edge" (bar-glow-alpha 0.0 0.0 102.0) 0.0))
 
 (as-case "glow work does not grow with the bar's width"
   (as-config '(:active-screen t :active-glow t))
@@ -702,9 +778,9 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
                   (calls 0))
              (unwind-protect
                   (with-as-stubs ((bar-glow-alpha
-                                   (lambda (d radius peak)
+                                   (lambda (&rest args)
                                      (incf calls)
-                                     (funcall real d radius peak))))
+                                     (apply real args))))
                     (let ((*bar-render-registry-name* 10))
                       (bar-paint-static ptr (bar-static-spec w h pad t))))
                (cffi:foreign-free ptr))
@@ -719,8 +795,9 @@ SNAPSHOT, each padded as bar-open-surface pads it; return them as
 
 (defun as-paint-static-every-pixel (ptr spec)
   "Paint SPEC into the buffer at PTR as bar-paint-static does, but
-compute the coverage and the glow afresh for every pixel. The
-reference for the reuse in bar-paint-static."
+compute the coverage and the glow, with its weighting under the body,
+afresh for every pixel. The reference for the reuse in
+bar-paint-static."
   (destructuring-bind (&key width height pad radius alpha background outline
                          outline-width glow glow-radius glow-strength
                          &allow-other-keys)
@@ -754,7 +831,12 @@ reference for the reuse in bar-paint-static."
                                         fi si br bg bb orr og ob alpha)))))
                   (when (and glow (< fi 255))
                     (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
-                                   (round (* (bar-glow-alpha d grad peak)
+                                   (round (* (bar-glow-alpha
+                                              d grad peak
+                                              (bar-glow-below
+                                               cy d bh
+                                               (max 0.0 (min rad (* 0.5 bw)
+                                                             (* 0.5 bh)))))
                                              (- 1.0 f))))))
                       (when (plusp ga)
                         (destructuring-bind (gr gg gb) glow

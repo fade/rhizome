@@ -57,9 +57,9 @@ The status bar.
 | =:corner-radius=     | pixels  | =10= (unset)        | bar restart | Corner radius of the bar; 0 draws a plain rectangle. Also the corner radius of the message window and the prompts, 8 when unset. |
 | =:border-color=      | colour  | ="#3b4261"= (unset) | bar restart | Hairline border of a bar with rounded corners.                                                                                   |
 | =:opacity=           | number  | =0.9=               | live        | Opacity from 0.0 to 1.0 of the bar, the message window, and the prompts.                                                         |
-| =:active-screen=     | boolean | =nil= (unset)       | live        | With more than one output, light the focused output's bar: the active background and a 2 px outline, with no underline strip. |
-| =:active-glow=       | boolean | =nil= (unset)       | live        | With =:active-screen=, =t= draws a glow in the =:bar-outline-active= colour around the focused output's bar.                  |
-| =:active-glow-radius= | pixels | =8= (unset)         | live        | How far the glow reaches past the bar, from 4 to 12 and at most =:margin= less 1; a margin of 0 or 1 leaves no glow.               |
+| =:active-screen=     | boolean | =nil= (unset)       | live        | With more than one output, light the focused output's bar: the active background and a 1.5 px outline, with no underline strip. |
+| =:active-glow=       | boolean | =nil= (unset)       | live        | With =:active-screen=, =t= draws a glow in the =:bar-outline-active= colour under the focused output's bar that fades out downward, with a fainter, shorter glow at its sides and top. |
+| =:active-glow-radius= | pixels | =8= (unset)         | live        | How far the glow reaches below the bar, from 4 to 12 and at most =:margin= less 1; at the sides and top it reaches half as far. A margin of 0 or 1 leaves no glow. |
 | =:interval=          | seconds | =0.15=              | bar restart | How often the bar checks its modules for changes. The bar redraws only when a module's text changes.                             |
 | =:background=        | colour  | ="#1a1b26"=         | live        | Background of the bar, the message window, and the prompts.                                                                      |
 | =:foreground=        | colour  | ="#c0caf5"=         | live        | Default text colour; occupied workspace numbers.                                                                                 |
