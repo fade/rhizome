@@ -11,7 +11,7 @@ focus it."
            (mapcar
              (lambda (win)
                (format nil "~D: [~D] ~A~A"
-                       (or (window-number win) ?-)
+                       (or (window-number win) #\-)
                        (or (window-workspace win) 0)
                        (or (window-title win)
                            (window-app-id win)

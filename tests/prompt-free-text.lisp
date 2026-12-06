@@ -114,7 +114,32 @@
           (list t "aaaaaaaaaaaa"))
       (wait 31)
       (ok "thirty seconds without a key still close it"
-          *prompt-active* nil)))
+          *prompt-active* nil))
+
+    ;; --- windowlist candidates: a window with no number labels as "-" ---
+    (let ((win (make-instance 'rhizome-window :proxy :wl-proxy
+                                              :title "Unnumbered"))
+          (*windows* (make-hash-table))
+          (*window-number-map* (make-hash-table))
+          (*window-workspace* (make-hash-table))
+          (*marked-windows* (make-hash-table))
+          (seen nil)
+          (real-prompt-open (symbol-function 'prompt-open)))
+      (setf (gethash :wl-proxy *windows*) win)
+      (setf (symbol-function 'prompt-open)
+            (lambda (title &key candidates &allow-other-keys)
+              (declare (ignore title))
+              (setf seen candidates)))
+      (unwind-protect
+           (progn
+             (ok "windowlist: an unnumbered window builds its candidates"
+                 (handler-case (progn (windowlist) :ok)
+                   (error (e) (type-of e)))
+                 :ok)
+             (ok "windowlist: an unnumbered window's label starts with -:"
+                 (and seen (eql 0 (search "-:" (first seen))) t)
+                 t))
+        (setf (symbol-function 'prompt-open) real-prompt-open))))
 
   (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
   (uiop:quit (if (zerop fail) 0 1)))
