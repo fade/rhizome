@@ -10,6 +10,11 @@
 ;;; last shown and reports it to the bar with a Dismiss signal on the
 ;;; private org.rhizome.Notifications interface.
 ;;;
+;;; The "urgency" hint sets each notification's level: low, normal, or
+;;; critical. The level sets how long a notification stays (a critical
+;;; one stays until it is closed) and, in the window manager, its
+;;; colours and border width.
+;;;
 ;;; Close reasons in NotificationClosed: 1 expired, 2 dismissed by the
 ;;; user, 3 closed by a CloseNotification call.
 
@@ -42,8 +47,9 @@ for the session bus (DBUS-BUS-PATH).")
 
 (defparameter *notifications* nil
   "Open notifications, newest first. Each is a plist (:ID :APP
-:SUMMARY :BODY :EXPIRES :VERSION); :EXPIRES is a NOTIFICATION-NOW-MS
-time, or NIL for a notification that stays until it is closed.")
+:SUMMARY :BODY :LEVEL :EXPIRES :VERSION); :LEVEL is :low, :normal, or
+:critical, and :EXPIRES is a NOTIFICATION-NOW-MS time, or NIL for a
+notification that stays until it is closed.")
 
 (defparameter *notification-next-id* 1
   "The id the next new notification gets.")
@@ -68,17 +74,68 @@ integer."
       (- value #x100000000)
       value))
 
-(defun notification-timeout-ms (timeout)
-  "Milliseconds a notification with expire_timeout TIMEOUT stays open,
-or NIL for one that stays until closed. -1 (any negative value) takes
-(:notifications :timeout-seconds), where NIL or 0 also means it
-stays."
-  (cond ((zerop timeout) nil)
-        ((plusp timeout) timeout)
-        (t (let ((seconds (config-getf '(:notifications) :timeout-seconds
-                                       :default 5)))
-             (and (realp seconds) (plusp seconds)
-                  (round (* 1000 seconds)))))))
+(defparameter *notification-levels* '(:low :normal :critical)
+  "Urgency levels, least to most urgent, each at the position of its
+freedesktop urgency byte: 0 low, 1 normal, 2 critical.")
+
+(defun notification-level (urgency)
+  "The level of the freedesktop urgency byte URGENCY; :normal for
+anything other than 0, 1, or 2."
+  (if (typep urgency '(integer 0 2))
+      (nth urgency *notification-levels*)
+      :normal))
+
+(defun notification-level-urgency (level)
+  "The freedesktop urgency byte of LEVEL; 1 for anything other than
+:low, :normal, or :critical."
+  (or (position level *notification-levels*) 1))
+
+(defun notification-urgency-level (hints)
+  "The level the \"urgency\" entry of the Notify hints HINTS selects.
+HINTS is a decoded a{sv}: a list of (KEY (SIGNATURE . VALUE)). An
+integer VALUE of 0, 1, or 2 under any integer signature counts; an
+absent or malformed entry gives :normal."
+  (let* ((entry (and (listp hints)
+                     (find-if (lambda (entry)
+                                (and (consp entry)
+                                     (equal (first entry) "urgency")))
+                              hints)))
+         (variant (and (consp (rest entry)) (second entry))))
+    (if (and (consp variant)
+             (member (car variant) '("y" "n" "q" "i" "u" "x" "t")
+                     :test #'equal))
+        (notification-level (cdr variant))
+        :normal)))
+
+(defun notification-level-seconds (level)
+  "Seconds a notification at LEVEL that asks for the server's default
+stays, or NIL for one that stays until closed. Reads (:notifications
+LEVEL :timeout-seconds) when set; otherwise :low takes 3, :normal takes
+(:notifications :timeout-seconds), default 5, and :critical takes NIL.
+A value that is not a positive real also gives NIL."
+  (multiple-value-bind (seconds found)
+      (config-get (list :notifications level :timeout-seconds))
+    (let ((seconds (cond (found seconds)
+                         ((eq level :low) 3)
+                         ((eq level :critical) nil)
+                         (t (config-getf '(:notifications) :timeout-seconds
+                                         :default 5)))))
+      (and (realp seconds) (plusp seconds) seconds))))
+
+(defun notification-timeout-ms (timeout &optional (level :normal))
+  "Milliseconds a notification at LEVEL with expire_timeout TIMEOUT
+stays open, or NIL for one that stays until closed. A :critical
+notification ignores TIMEOUT and takes NOTIFICATION-LEVEL-SECONDS,
+NIL by default. Otherwise 0 stays, a positive TIMEOUT is the time in
+milliseconds, and -1 (any negative value) takes
+NOTIFICATION-LEVEL-SECONDS."
+  (flet ((level-ms ()
+           (let ((seconds (notification-level-seconds level)))
+             (and seconds (round (* 1000 seconds))))))
+    (cond ((eq level :critical) (level-ms))
+          ((zerop timeout) nil)
+          ((plusp timeout) timeout)
+          (t (level-ms)))))
 
 (defun notification-plain-text (text)
   "TEXT with markup tags removed, the XML entities &lt; &gt; &quot;
@@ -101,7 +158,8 @@ wraps to 1, and 0 is never returned."
   (if (>= id #xFFFFFFFF) 1 (1+ id)))
 
 (defun notification-notify (app-name replaces-id summary body timeout
-                            &optional (now (notification-now-ms)))
+                            &optional (now (notification-now-ms))
+                              (level :normal))
   "Open a notification, or replace the open one with REPLACES-ID, and
 return its id. Either way it becomes the newest, the one shown.
 A REPLACES-ID of 0 takes a new id. New ids increase within 1 to
@@ -109,18 +167,20 @@ A REPLACES-ID of 0 takes a new id. New ids increase within 1 to
 A nonzero REPLACES-ID is returned as given, and opens a new
 notification under that id when none is open; a new id handed out
 later follows it. TIMEOUT is the signed expire_timeout in milliseconds
-(see NOTIFICATION-TIMEOUT-MS)."
+and LEVEL the urgency level, :low, :normal, or :critical (see
+NOTIFICATION-TIMEOUT-MS)."
   (when (zerop replaces-id)
     (loop while (notification-find *notification-next-id*)
           do (setf *notification-next-id*
                    (notification-id-after *notification-next-id*))))
-  (let* ((ms (notification-timeout-ms timeout))
+  (let* ((ms (notification-timeout-ms timeout level))
          (id (if (plusp replaces-id)
                  replaces-id
                  *notification-next-id*))
          (fields (list :app (notification-plain-text app-name)
                        :summary (notification-plain-text summary)
                        :body (notification-plain-text body)
+                       :level level
                        :expires (and ms (+ now ms))))
          (existing (notification-find id)))
     (when (or (zerop replaces-id) (>= id *notification-next-id*))
@@ -155,9 +215,10 @@ not open emits nothing."
 (defun notification-show-line (notification now)
   "The IPC command line that asks the window manager to show
 NOTIFICATION, NOW being the current NOTIFICATION-NOW-MS time. The
-argument is a printed plist (:ID :APP :SUMMARY :LINES :SECONDS) on one
-line: the body travels as a list of lines, and :SECONDS is NIL for a
-notification with no expiry."
+argument is a printed plist (:ID :APP :SUMMARY :LINES :SECONDS
+:URGENCY) on one line: the body travels as a list of lines, :SECONDS is
+NIL for a notification with no expiry, and :URGENCY is the level's
+freedesktop urgency byte."
   (let* ((expires (getf notification :expires))
          (plist (list :id (getf notification :id)
                       :app (notification-truncate
@@ -180,7 +241,9 @@ notification with no expiry."
                       ;; hide is the one that counts
                       :seconds (and expires
                                     (1+ (max 1 (ceiling (- expires now)
-                                                        1000)))))))
+                                                        1000))))
+                      :urgency (notification-level-urgency
+                                 (getf notification :level)))))
     (format nil "notification-show ~A"
             (with-standard-io-syntax
               (let ((*print-readably* nil))
@@ -282,15 +345,18 @@ unreachable: ~A~%" e))))))
   "Introspection data for the server's object path.")
 
 (defun notification-handle-notify (msg conn)
-  "Notify (susssasa{sv}i) -> u."
+  "Notify (susssasa{sv}i) -> u. The \"urgency\" hint selects the level
+(see NOTIFICATION-URGENCY-LEVEL)."
   (declare (ignore conn))
   (destructuring-bind (app-name replaces-id app-icon summary body
                        &optional actions hints (timeout -1))
       (dbus-message-body msg)
-    (declare (ignore app-icon actions hints))
+    (declare (ignore app-icon actions))
     (values "u" (list (notification-notify
                         app-name replaces-id summary body
-                        (notification-signed-32 timeout))))))
+                        (notification-signed-32 timeout)
+                        (notification-now-ms)
+                        (notification-urgency-level hints))))))
 
 (defun notification-handle-close (msg conn)
   "CloseNotification (u): close with reason 3. An id that is not open
@@ -472,7 +538,7 @@ request, every character escaped, stays under it.")
 
 (defparameter +notification-request-keys+
   '(("ID" . :id) ("APP" . :app) ("SUMMARY" . :summary)
-    ("LINES" . :lines) ("SECONDS" . :seconds))
+    ("LINES" . :lines) ("SECONDS" . :seconds) ("URGENCY" . :urgency))
   "Keyword names a notification-show plist may hold, with their keywords.")
 
 (defun notification-request-value-p (key value)
@@ -482,19 +548,21 @@ KEY:
   :APP      a string
   :SUMMARY  a string
   :LINES    a list of strings, NIL for none
-  :SECONDS  an integer, or NIL for no expiry"
+  :SECONDS  an integer, or NIL for no expiry
+  :URGENCY  an integer from 0 to 2, the freedesktop urgency byte"
   (case key
     (:id (typep value '(integer 1 #xFFFFFFFF)))
     ((:app :summary) (stringp value))
     (:lines (and (listp value) (every #'stringp value)))
-    (:seconds (or (null value) (integerp value)))))
+    (:seconds (or (null value) (integerp value)))
+    (:urgency (typep value '(integer 0 2)))))
 
 (defun notification-read-request (text)
   "The plist a notification-show line carries, or NIL when TEXT is not
 one.
 TEXT is parsed without the Lisp reader, so nothing in it is interned or
 evaluated. It is a list of keyword and value pairs. Each keyword is one
-of :ID, :APP, :SUMMARY, :LINES, and :SECONDS, and each value has the
+of :ID, :APP, :SUMMARY, :LINES, :SECONDS, and :URGENCY, and each value has the
 type NOTIFICATION-REQUEST-VALUE-P gives for its keyword.
 Return NIL for each of these:
   TEXT longer than *NOTIFICATION-REQUEST-MAX-LENGTH* characters
@@ -570,10 +638,12 @@ Return NIL for each of these:
                    always (notification-request-value-p key value))
              plist)))))
 
-(defun notification-text-width ()
-  "Pixels a line of text may take in the message window: its width less
-the 8-pixel margin on each side."
-  (- *message-width* 16))
+(defun notification-text-width (&optional level)
+  "Pixels a line of text may take in the message window at urgency
+LEVEL (NIL for an ordinary message): its width less the 8-pixel margin
+on each side and the extra width of the level's border (see
+MESSAGE-INSET)."
+  (- *message-width* 16 (* 2 (message-inset level))))
 
 (defun notification-wrap-line (line width)
   "LINE as a list of lines no wider than WIDTH pixels in the configured
@@ -602,7 +672,7 @@ dropped. An empty LINE is one empty line."
 (defun notification-display-text (request)
   "The message window text for REQUEST: \"APP: SUMMARY\" (just the
 summary without an app name), then one line per body line, each
-wrapped to NOTIFICATION-TEXT-WIDTH."
+wrapped to NOTIFICATION-TEXT-WIDTH at the request's level."
   (font-ensure-initialized)
   (flet ((text (key)
            (let ((value (getf request key)))
@@ -613,7 +683,8 @@ wrapped to NOTIFICATION-TEXT-WIDTH."
                               ((zerop (length summary)) app)
                               (t (format nil "~A: ~A" app summary)))
                         (remove-if-not #'stringp (getf request :lines))))
-           (width (notification-text-width)))
+           (width (notification-text-width
+                    (notification-level (getf request :urgency 1)))))
       (format nil "~{~A~^~%~}"
               (mapcan (lambda (line) (notification-wrap-line line width))
                       lines)))))
@@ -646,14 +717,16 @@ server sends this; the argument is a printed plist."
                       (notification-read-request (first args)))))
     (cond
       ((null request)
-       "notification-show: expected (:id N :summary S :lines (...) :seconds N)")
+       "notification-show: expected (:id N :summary S :lines (...) :seconds N :urgency 0-2)")
       (t
        (let ((seconds (getf request :seconds)))
          (show-message (notification-display-text request)
                        (if (and (integerp seconds) (plusp seconds))
                            seconds
                            ;; no expiry: stays until hidden or dismissed
-                           nil))
+                           nil)
+                       nil
+                       (notification-level (getf request :urgency 1)))
          (setf *notification-on-screen*
                (cons (getf request :id) *message-serial*))
          nil)))))

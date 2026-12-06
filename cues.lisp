@@ -7,7 +7,9 @@
 ;;; *state-cues* holds the pairs as plain data (keywords, numbers,
 ;;; and lists only) so tools outside the image can read it too; the
 ;;; drawing sites take their flags and widths from it, except that a
-;;; configured (:theme :border-raw-width) overrides the raw width.
+;;; configured (:theme :border-raw-width) overrides the raw width and
+;;; a configured (:notifications LEVEL :border-width) overrides a
+;;; notification level's border width.
 
 (in-package #:rhizome)
 
@@ -62,7 +64,15 @@
     (:window-raw
      :against :window-focused
      :elements (:border-raw :border-focused)
-     :cues ((:width 3 2))))
+     :cues ((:width 3 2)))
+    (:notification-normal
+     :against :notification-low
+     :elements (:notification-normal-border :notification-low-border)
+     :cues ((:width 2 1)))
+    (:notification-critical
+     :against :notification-normal
+     :elements (:notification-critical-border :notification-normal-border)
+     :cues ((:width 4 2))))
   "Each drawn state against the state it is read against, as
 (STATE :against OTHER :elements (ELEMENT OTHER-ELEMENT)
        :cues ((ATTRIBUTE STATE-VALUE OTHER-VALUE) ...)).
@@ -127,6 +137,25 @@ well as colour."
          (if (and (integerp configured) (plusp configured))
              (min configured *raw-border-max-width*)
              (state-cue :window-raw :width)))))
+
+(defparameter *notification-border-max-width* 8
+  "The widest notification border in pixels that (:notifications LEVEL
+:border-width) can set.")
+
+(defun notification-border-width (level)
+  "The message window border width in pixels for a notification at
+LEVEL (:low, :normal, or :critical): (:notifications LEVEL
+:border-width) when it is a positive integer, capped at
+*notification-border-max-width*, else the width *state-cues* gives the
+:notification-LEVEL state."
+  (let ((configured (config-getf (list :notifications level) :border-width)))
+    (if (and (integerp configured) (plusp configured))
+        (min configured *notification-border-max-width*)
+        (state-cue (ecase level
+                     (:low :notification-low)
+                     (:normal :notification-normal)
+                     (:critical :notification-critical))
+                   :width))))
 
 (defun state-pair-report (&key (table *state-cues*))
   "One plist per pair in TABLE under the active theme:

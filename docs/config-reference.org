@@ -432,16 +432,72 @@ names. To use another locker on idle, turn this one off and set
 
 * :notifications
 
-| Key                | Type            | Default | Applies     | Effect                                                                                       |
-|--------------------+-----------------+---------+-------------+----------------------------------------------------------------------------------------------|
-| =:enabled=         | boolean         | =t=     | bar restart | Serve =org.freedesktop.Notifications= from the bar unless another process owns the name.     |
-| =:timeout-seconds= | seconds or =nil= | =5=     | bar restart | How long a notification that asks for the default stays; =nil= keeps it until it is dismissed. |
+| Key                | Type             | Default                  | Applies     | Effect                                                                                                |
+|--------------------+------------------+--------------------------+-------------+-------------------------------------------------------------------------------------------------------|
+| =:enabled=         | boolean          | =t=                      | bar restart | Serve =org.freedesktop.Notifications= from the bar unless another process owns the name.              |
+| =:timeout-seconds= | seconds or =nil= | =5=                      | bar restart | How long a normal notification that asks for the default stays; =nil= keeps it until it is dismissed. |
+| =:low=             | group            | =(:timeout-seconds 3)=   | see below   | Settings for a low-urgency notification.                                                              |
+| =:normal=          | group            | none                     | see below   | Settings for a normal notification.                                                                   |
+| =:critical=        | group            | =(:timeout-seconds nil)= | see below   | Settings for a critical notification.                                                                 |
 
-The bar reads this group when it starts; the window manager does not
-send it to a running bar. See "Desktop notifications" in the manual.
+A notification's level comes from the =urgency= hint its application
+sends: 0 is low, 1 is normal, and 2 is critical. A notification
+without the hint, or with a value other than 0, 1, or 2, is normal.
+Each level group, =:low=, =:normal=, and =:critical=, takes these keys:
+
+| Key                | Type             | Default                             | Applies     | Effect                                                                                                                                                                        |
+|--------------------+------------------+-------------------------------------+-------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| =:timeout-seconds= | seconds or =nil= | low =3=, normal =5=, critical =nil= | bar restart | How long a notification at this level that asks for the default stays; =nil= keeps it until it is dismissed. Unset in =:normal=, =(:notifications :timeout-seconds)= applies. |
+| =:border-width=    | pixels           | low =1=, normal =2=, critical =4=   | live        | Border width of the message window for this level, up to 8 px; a value that is not a positive integer gives the default.                                                      |
+
+How long a notification stays depends on its level and on the
+=expire_timeout= its application sends:
+
+- A low or normal notification with a positive =expire_timeout= stays
+  that many milliseconds. One with =expire_timeout= 0 stays until it
+  is dismissed. One that asks for the default (-1) stays for its
+  level's =:timeout-seconds=.
+- A critical notification ignores =expire_timeout= and stays for
+  =(:notifications :critical :timeout-seconds)=, which is =nil= by
+  default, so it stays until it is dismissed or its application
+  closes it.
+
+Each level draws in its own theme elements, and each element follows
+the matching message window element until the theme or the
+configuration sets it:
+
+| Element                             | Follows               |
+|-------------------------------------+-----------------------|
+| =:notification-low-background=      | =:message-background= |
+| =:notification-low-text=            | =:message-text=       |
+| =:notification-low-border=          | =:message-border=     |
+| =:notification-normal-background=   | =:message-background= |
+| =:notification-normal-text=         | =:message-text=       |
+| =:notification-normal-border=       | =:message-border=     |
+| =:notification-critical-background= | =:message-background= |
+| =:notification-critical-text=       | =:message-text=       |
+| =:notification-critical-border=     | =:message-border=     |
+
+With the default colours the levels differ by border width and by how
+long they stay. To set them apart by brightness as well, give the
+levels their own colours:
 
 #+begin_src lisp
-(rhizome:configure '(:notifications (:timeout-seconds 8)))
+(rhizome:configure
+ '(:theme (:elements (:notification-low-text "#565f89"
+                      :notification-critical-text "#ffffff"
+                      :notification-critical-border "#ffffff"))))
+#+end_src
+
+The bar reads the timeouts when it starts; the window manager does
+not send them to a running bar. The window manager reads the border
+widths and the colours each time it draws a notification. See
+"Desktop notifications" in the manual.
+
+#+begin_src lisp
+(rhizome:configure '(:notifications (:timeout-seconds 8
+                                     :low (:timeout-seconds 2)
+                                     :critical (:border-width 6))))
 #+end_src
 
 * :ipc

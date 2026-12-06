@@ -840,9 +840,27 @@ is on by default and needs a D-Bus session bus.
 - One notification shows at a time: the newest, counting a
   replacement (=replaces_id=) as new. When it closes, the next newest
   open notification shows for the rest of its own time.
-- A notification that asks for the server's default stays for
-  =(:notifications :timeout-seconds)= seconds (5). One that asks for
-  0 stays until you dismiss it, or until its application closes it.
+- A normal notification that asks for the server's default stays for
+  =(:notifications :timeout-seconds)= seconds (5). One that asks for 0
+  stays until you dismiss it, or until its application closes it.
+- Each notification has an urgency level, from the =urgency= hint its
+  application sends: low, normal, or critical. A notification without
+  the hint is normal. The more urgent the level, the wider the message
+  window's border and the longer a notification that asks for the
+  default stays:
+
+  | Level    | Border | Stays, when it asks for the default |
+  |----------+--------+-------------------------------------|
+  | low      | 1 px   | 3 seconds                           |
+  | normal   | 2 px   | =(:notifications :timeout-seconds)= |
+  | critical | 4 px   | until you dismiss it                |
+
+  A critical notification ignores the time its application asks for,
+  because the specification says it should not expire on its own. Each
+  level also has its own colours, the =:notification-LEVEL-text=,
+  =-border=, and =-background= theme elements, which follow the
+  message window's colours until you set them. The configuration
+  reference lists the keys that change each level.
 - =rhizome-cmd notification-dismiss= closes the notification last
   shown, and the next open one shows. No key is bound to it by default; bind one in your
   configuration:

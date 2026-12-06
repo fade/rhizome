@@ -25,10 +25,12 @@ that stays until it is hidden or replaced.")
 4px gap (was a fixed 20 for the 8x16 bitmap font)."
   (+ 4 (font-line-height)))
 
-(defun message-height-for (text)
-  "Surface height needed to display TEXT (all of its lines)."
-  (max 22 (+ 4 (* (length (message-lines text))
-                  (message-line-height)))))
+(defun message-height-for (text &optional (inset 0))
+  "Surface height needed to display TEXT (all of its lines), with INSET
+extra pixels above and below for a border wider than the hairline."
+  (+ (* 2 inset)
+     (max 22 (+ 4 (* (length (message-lines text))
+                     (message-line-height))))))
 
 (defvar *message-serial* 0
   "Number of messages shown so far; show-message increments it.")
@@ -37,19 +39,54 @@ that stays until it is hidden or replaced.")
   "Text colour of the visible message as a \"#rrggbb\" string, or NIL
 for the bar's :accent.")
 
-(defun show-message (text &optional (seconds 3) color)
+(defvar *message-level* nil
+  "Urgency level of the visible message: :low, :normal, or :critical
+for a desktop notification, NIL for any other message.")
+
+(defun message-style (level)
+  "How the message window draws a message at LEVEL, as a plist:
+:background, :text, and :border name theme elements, and :border-width
+is in pixels. LEVEL :low, :normal, or :critical takes that level's
+notification elements and NOTIFICATION-BORDER-WIDTH; NIL takes the
+message elements and a 1-pixel border."
+  (flet ((style (background text border width)
+           (list :background background :text text :border border
+                 :border-width width)))
+    (ecase level
+      ((nil) (style :message-background :message-text :message-border 1))
+      (:low (style :notification-low-background :notification-low-text
+                   :notification-low-border
+                   (notification-border-width :low)))
+      (:normal (style :notification-normal-background
+                      :notification-normal-text :notification-normal-border
+                      (notification-border-width :normal)))
+      (:critical (style :notification-critical-background
+                        :notification-critical-text
+                        :notification-critical-border
+                        (notification-border-width :critical))))))
+
+(defun message-inset (level)
+  "Pixels the border at LEVEL (see MESSAGE-STYLE) adds beyond the
+1-pixel hairline on each side of the message window."
+  (max 0 (1- (getf (message-style level) :border-width))))
+
+(defun show-message (text &optional (seconds 3) color level)
   "Show TEXT on screen for SECONDS (default 3; NIL keeps it until it is
 hidden or replaced), drawn in COLOR (a
-\"#rrggbb\" string; NIL for the bar's :accent). If a message is
-already showing, replace it. Newlines start new lines."
+\"#rrggbb\" string; NIL for the bar's :accent). LEVEL is a desktop
+notification's urgency level, :low, :normal, or :critical, and selects
+its colours and border width (see MESSAGE-STYLE); NIL draws an
+ordinary message. If a message is already showing, replace it.
+Newlines start new lines."
   (incf *message-serial*)
   (setf *last-message* text
-        *message-color* color)
+        *message-color* color
+        *message-level* level)
   (unless (and *compositor* *shm* *layer-shell*)
     (format t "~&; Rhizome: ~A~%" text)
     (return-from show-message))
   (setf *message-expiry* (and seconds (+ (get-universal-time) seconds)))
-  (let ((height (message-height-for text)))
+  (let ((height (message-height-for text (message-inset level))))
     (if *message-state*
         (if (and (gethash :shm-ptr *message-state*)
                  (= height *message-height*))
@@ -100,22 +137,27 @@ already showing, replace it. Newlines start new lines."
               (wl:wl-surface.commit surface)))))))
 
 (defun message-render (text)
-  "Render TEXT into the message surface, one line per newline."
+  "Render TEXT into the message surface, one line per newline, in the
+style MESSAGE-STYLE gives *MESSAGE-LEVEL*."
   (let ((state *message-state*))
     (when state
       (let ((ptr (gethash :shm-ptr state)))
         (when (and ptr (not (cffi:null-pointer-p ptr)))
-          (let ((width (gethash :width state))
-                (height (gethash :height state)))
-
-            (multiple-value-bind (br bg bb) (theme-rgb :message-background)
+          (let* ((width (gethash :width state))
+                 (height (gethash :height state))
+                 (style (message-style *message-level*))
+                 (inset (message-inset *message-level*)))
+            (multiple-value-bind (br bg bb)
+                (theme-rgb (getf style :background))
               (rhizome-rounded-clear ptr width height br bg bb
-                                     :border :message-border))
-            (multiple-value-bind (ar ag ab) (theme-rgb :message-text)
+                                     :border (getf style :border)
+                                     :border-width (getf style :border-width)))
+            (multiple-value-bind (ar ag ab) (theme-rgb (getf style :text))
               (loop for line in (message-lines text)
                     for i from 0
                     do (bar-draw-text ptr width height line
-                                      8 (+ 2 (* i (message-line-height)))
+                                      (+ 8 inset)
+                                      (+ 2 inset (* i (message-line-height)))
                                       ar ag ab)))
             (wl:wl-surface.attach (gethash :surface state)
                                   (gethash :wl-buffer state) 0 0)
@@ -189,13 +231,15 @@ screen. Return REPLY."
                day hour min))))
 
 (defun rhizome-rounded-clear (ptr width height r g b
-                              &key (border :prompt-border))
+                              &key (border :prompt-border) (border-width 1))
   "The shared surface treatment for message window and prompts:
-rounded corners with a hairline border in the colour of the theme
-element BORDER, routed through paint-rounded-surface (surface.lisp)."
+rounded corners with a BORDER-WIDTH pixel border in the colour of the
+theme element BORDER, routed through paint-rounded-surface
+(surface.lisp)."
   (multiple-value-bind (ar ag ab) (theme-rgb border)
     (paint-rounded-surface ptr width height r g b
                            :alpha (bar-surface-alpha)
                            :radius (config-getf '(:bar) :corner-radius
                                      :default 8)
-                           :border-r ar :border-g ag :border-b ab)))
+                           :border-r ar :border-g ag :border-b ab
+                           :border-width border-width)))
