@@ -74,7 +74,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              keyboard-output \
              bar-adoption-build \
              stall-watchdog \
-             workspace-number-output
+             workspace-number-output \
+             bar-active-screen
 
 .PHONY: all build test install docs clean help
 
