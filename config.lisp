@@ -645,24 +645,47 @@ definition lives in, or NIL when it cannot be read."
 rhizome, or NIL when it could not be read. Reloading this file keeps
 the value.")
 
+(defparameter *notice-line-limit* 80
+  "Most characters a config notice line takes. The message window does
+not wrap: 80 characters at the 8-pixel bitmap advance take 640 of its
+684 text pixels.")
+
+(defun fit-notice-line (text)
+  "Return TEXT when it has at most *notice-line-limit* characters,
+otherwise its start cut to that length, ending in \"...\"."
+  (if (<= (length text) *notice-line-limit*)
+      text
+      (concatenate 'string (subseq text 0 (- *notice-line-limit* 3)) "...")))
+
 (defun changed-systems-notice (names)
-  "Return the notice line for the frozen systems NAMES whose source
-changed since the image loaded them. rhizome is named with the
+  "Return the notice for the frozen systems NAMES whose source changed
+since the image loaded them. Line 1 names the systems and the remedy.
+When rhizome is among NAMES, it is named first, and line 2 gives the
 revision running and the revision checked out, each \"unknown\" when
-it cannot be read."
+it cannot be read. Names that would take line 1 past
+*notice-line-limit* characters are counted instead of listed, the
+first name always listed."
   (flet ((short (revision)
-           (if revision
-               (subseq revision 0 (min 12 (length revision)))
-               "unknown")))
-    (format nil "changed since start, not reloaded: ~{~A~^, ~}; ~
-a restart picks them up"
-            (mapcar (lambda (name)
-                      (if (string= name "rhizome")
-                          (format nil "rhizome (running ~A, checkout ~A)"
-                                  (short *rhizome-revision*)
-                                  (short (rhizome-checkout-revision)))
-                          name))
-                    names))))
+           (if revision (subseq revision 0 (min 12 (length revision))) "unknown"))
+         (first-line (shown hidden)
+           (format nil "changed since start, not reloaded: ~{~A~^, ~}~@[ and ~D more~]; restart to load"
+                   shown (and (plusp hidden) hidden))))
+    (let* ((rhizome-p (member "rhizome" names :test #'string=))
+           (ordered (if rhizome-p
+                        (cons "rhizome" (remove "rhizome" names :test #'string=))
+                        names))
+           (total (length ordered))
+           (line (loop for count from total downto 1
+                       for line = (first-line (subseq ordered 0 count)
+                                              (- total count))
+                       when (or (= count 1)
+                                (<= (length line) *notice-line-limit*))
+                         return line)))
+      (if rhizome-p
+          (format nil "~A~%rhizome running ~A, checkout ~A"
+                  line (short *rhizome-revision*)
+                  (short (rhizome-checkout-revision)))
+          line))))
 
 ;;; --- Config load notices ---
 
@@ -671,11 +694,12 @@ a restart picks them up"
 for show-pending-config-notice; NIL when there is none.")
 
 (defvar *config-load-failure-notice*
-  "config load failed partway, bindings made before the error are active"
-  "Notice text for a config load that signals an error, followed by the
-first line of the condition. The startup load undoes nothing, so this
-default states that the file was applied up to the error. reload-config
-binds it for the reload's load.")
+  "config load failed partway, earlier bindings active"
+  "Status line of the notice for a config load that signals an error.
+The next line of the notice is the first line of the condition, cut to
+*notice-line-limit* characters. The startup load undoes nothing, so
+this default states that bindings made before the error stay active.
+reload-config binds it for the reload's load.")
 
 (defun message-window-ready-p ()
   "True when show-message can draw: the compositor, shared memory, and
@@ -759,9 +783,8 @@ Return :LOADED after a clean load, NIL without a config file, or
         (let ((lines
                 (append
                  (when condition
-                   (list (format nil "~A: ~A"
-                                 *config-load-failure-notice*
-                                 (condition-first-line condition))))
+                   (list *config-load-failure-notice*
+                         (fit-notice-line (condition-first-line condition))))
                  (when changed
                    (list (changed-systems-notice changed))))))
           (when lines
@@ -812,5 +835,5 @@ define commands. None of these is undone."
         (apply-config)
         (when (eq status :unfinished)
           (post-config-notice
-           "config load failed, previous bindings kept: the load did not finish"))))
+           (format nil "config load failed, previous bindings kept~%the load did not finish")))))
     *config*))

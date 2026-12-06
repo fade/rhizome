@@ -112,9 +112,9 @@ bindings: a list of (MAP SPEC BINDING)."
              (write-file (format nil "sys/~A/~A.lisp" name name) text)
              (push (pathname (path (format nil "sys/~A/" name)))
                    asdf:*central-registry*))
-           (touch-later (name)
+           (touch-later (name &optional (ahead 120))
              ;; strictly newer than any fasl written during the run
-             (let ((unix (+ (- (get-universal-time) 2208988800) 120)))
+             (let ((unix (+ (- (get-universal-time) 2208988800) ahead)))
                (uiop:run-program (list "touch" "-d" (format nil "@~D" unix)
                                        (path name))))))
     (unwind-protect
@@ -279,7 +279,7 @@ bindings: a list of (MAP SPEC BINDING)."
                    (lambda ()
                      (let ((notes (rcf-notices-with "rcf-safety-startup")))
                        (list (length notes)
-                             (and (search "bindings made before the error are active"
+                             (and (search "earlier bindings active"
                                           (first (first notes)))
                                   t)
                              (rcf-binding-of *top-map* "s-F8"))))
@@ -340,6 +340,99 @@ bindings: a list of (MAP SPEC BINDING)."
                                         line)
                                 t))))
                  '(t t))))
+
+           ;; --- every line of the notice fits the message window ---
+           ;; Measured by font-text-width against the window's text
+           ;; width, in the resolved font and in the 8x16 bitmap
+           ;; fallback, whose 8-pixel advance is the widest at the
+           ;; default size.
+           (let ((*rhizome-revision* (make-string 40 :initial-element #\a))
+                 (several '("wayflan-client" "rhizome" "bordeaux-threads"
+                            "cl-ppcre" "cffi" "pngload" "alexandria"
+                            "trivial-features" "split-sequence")))
+             (font-ensure-initialized)
+             (flet ((fits-p (text)
+                      (every (lambda (line)
+                               (and (<= (font-text-width line)
+                                        (notification-text-width))
+                                    (let ((*ft-face* nil))
+                                      (<= (font-text-width line)
+                                          (notification-text-width)))))
+                             (message-lines text)))
+                    (line (text n)
+                      (or (nth n (message-lines text)) "")))
+               (ok "the checkout revision is read in full"
+                   (lambda () (length (rhizome-checkout-revision)))
+                   40)
+               (ok "every line of the notice for rhizome fits the message window"
+                   (lambda () (fits-p (changed-systems-notice '("rhizome"))))
+                   t)
+               (ok "the notice for rhizome gives the remedy on line 1 and the revisions on line 2"
+                   (lambda ()
+                     (let ((notice (changed-systems-notice '("rhizome"))))
+                       (list (and (search "restart" (line notice 0)) t)
+                             (and (search "running" (line notice 1)) t)
+                             (and (search "checkout" (line notice 1)) t))))
+                   '(t t t))
+               (ok "every line of the notice for several systems fits the message window"
+                   (lambda () (fits-p (changed-systems-notice several)))
+                   t)
+               (ok "the notice for several systems names rhizome and the remedy on line 1 and counts the rest"
+                   (lambda ()
+                     (let ((first-line (line (changed-systems-notice several) 0)))
+                       (list (and (search "rhizome" first-line) t)
+                             (and (search "restart" first-line) t)
+                             (and (search "more" first-line) t))))
+                   '(t t t))
+               (ok "the notice for systems other than rhizome is one line naming each"
+                   (lambda ()
+                     (let ((notice (changed-systems-notice '("rcf-frozen" "rcf-other"))))
+                       (list (length (message-lines notice))
+                             (and (search "rcf-frozen, rcf-other" notice) t))))
+                   '(1 t))
+
+               ;; --- a failure notice: the status alone on line 1, the
+               ;; condition cut to fit on line 2, the changed systems after
+               (let ((long (format nil "rcf-safety-long ~A"
+                                   (make-string 200 :initial-element #\x))))
+                 (flet ((condition-line-p (text)
+                          (list (and (uiop:string-prefix-p "rcf-safety-long xxx" text) t)
+                                (and (uiop:string-suffix-p text "...") t))))
+                   (fresh-sources
+                     (lambda ()
+                       ;; ahead of the stamp of the rebuild above, which
+                       ;; carries the source date set by the first touch
+                       (touch-later "sys/rcf-frozen/rcf-frozen.lisp" 240)
+                       (write-config
+                         (format nil "(asdf:load-system \"rcf-frozen\")
+                                      (error ~S)" long))
+                       (let ((*config-load-frozen-roots* '("rcf-frozen")))
+                         (quiet #'load-user-config))
+                       (let ((notice (first (first (rcf-notices-with "rcf-safety-long")))))
+                         (ok "every line of a startup failure notice with a long condition fits the message window"
+                             (lambda () (fits-p notice))
+                             t)
+                         (ok "a startup failure notice gives the status, the cut condition, then the changed systems"
+                             (lambda ()
+                               (list (line notice 0)
+                                     (condition-line-p (line notice 1))
+                                     (and (uiop:string-prefix-p "changed since start"
+                                                                (line notice 2))
+                                          t)))
+                             '("config load failed partway, earlier bindings active"
+                               (t t) t)))
+                       (setf *rcf-notices* nil)
+                       (write-config (format nil "(error ~S)" long))
+                       (quiet #'reload-config)
+                       (let ((notice (first (first (rcf-notices-with "rcf-safety-long")))))
+                         (ok "every line of a reload failure notice with a long condition fits the message window"
+                             (lambda () (fits-p notice))
+                             t)
+                         (ok "a reload failure notice gives the status on line 1 and the cut condition on line 2"
+                             (lambda ()
+                               (list (line notice 0)
+                                     (condition-line-p (line notice 1))))
+                             '("config load failed, previous bindings kept" (t t))))))))))
 
       ;; --- cleanup ---
       (setf (symbol-function 'config-pathname) real-config-pathname
