@@ -1306,51 +1306,58 @@ the buffer at PTR, writing every pixel: the body, inset by :pad, in
 outside the body the :glow colour falling off over :glow-radius px
 from :glow-strength at the edge.
 One distance field gives the body, outline, and glow coverage, so all
-three meet without a seam. Premultiplied."
-  (destructuring-bind (&key width height pad radius alpha background outline
-                         outline-width glow glow-radius glow-strength
-                         &allow-other-keys)
+three meet without a seam. Premultiplied.
+A pixel depends only on its distance from the body's edge, so the last
+pixel is reused while that distance repeats, which it does along the
+top and bottom edges: coverage and glow work grow with the body's
+height and corners, not its width."
+  (destructuring-bind
+      (&key width height pad radius alpha background outline outline-width glow
+         glow-radius glow-strength &allow-other-keys)
       spec
     (destructuring-bind (br bg bb) background
       (destructuring-bind (orr og ob) outline
-        (let ((bw (float (- width (* 2 pad)) 1.0))
-              (bh (float (- height (* 2 pad)) 1.0))
-              (rad (float radius 1.0))
-              (ow (float outline-width 1.0))
-              (fpad (float pad 1.0))
-              (grad (float glow-radius 1.0))
-              (peak (* 255.0 (float (or glow-strength *bar-glow-strength*)
-                                    1.0)))
-              (body (rounded-surface-pixel 255 0 br bg bb orr og ob alpha))
-              (edge (rounded-surface-pixel 255 255 br bg bb orr og ob alpha)))
-          (dotimes (y height)
-            (let ((cy (- (+ (float y 1.0) 0.5) fpad)))
-              (dotimes (x width)
-                (let* ((d (rounded-rect-distance
-                           (- (+ (float x 1.0) 0.5) fpad) cy bw bh rad))
-                       (f (edge-coverage d))
-                       (fi (round (* 255 f)))
-                       (si (if (plusp ow)
-                               (round (* 255 (- f (edge-coverage (+ d ow)))))
-                               0))
-                       (pixel (cond ((zerop fi) 0)
-                                    ((and (= fi 255) (zerop si)) body)
-                                    ((and (= fi 255) (= si 255)) edge)
-                                    (t (rounded-surface-pixel
-                                        fi si br bg bb orr og ob alpha)))))
-                  (when (and glow (< fi 255))
-                    (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
-                                   (round (* (bar-glow-alpha d grad peak)
-                                             (- 1.0 f))))))
-                      (when (plusp ga)
-                        ;; Packed add: the glow alpha is capped at 255
-                        ;; less the body alpha, and no premultiplied
-                        ;; channel exceeds its alpha, so no channel
-                        ;; carries into the next.
-                        (destructuring-bind (gr gg gb) glow
-                          (setf pixel (+ pixel
-                                         (make-argb gr gg gb :alpha ga)))))))
-                  (put-pixel-argb ptr width height x y pixel))))))))))
+        (destructuring-bind (&optional gr gg gb) glow
+          (let ((bw (float (- width (* 2 pad)) 1.0))
+                (bh (float (- height (* 2 pad)) 1.0))
+                (rad (float radius 1.0))
+                (ow (float outline-width 1.0))
+                (fpad (float pad 1.0))
+                (grad (float glow-radius 1.0))
+                (peak (* 255.0 (float (or glow-strength *bar-glow-strength*) 1.0)))
+                (body (rounded-surface-pixel 255 0 br bg bb orr og ob alpha))
+                (edge (rounded-surface-pixel 255 255 br bg bb orr og ob alpha))
+                (last-d nil)
+                (last-pixel 0))
+            (dotimes (y height)
+              (let ((cy (- (+ (float y 1.0) 0.5) fpad)))
+                (dotimes (x width)
+                  (let ((d (rounded-rect-distance (- (+ (float x 1.0) 0.5) fpad)
+                                                  cy bw bh rad)))
+                    (unless (eql d last-d)
+                      (let* ((f (edge-coverage d))
+                             (fi (round (* 255 f)))
+                             (si (if (plusp ow)
+                                     (round (* 255 (- f (edge-coverage (+ d ow)))))
+                                     0))
+                             (pixel (cond ((zerop fi) 0)
+                                          ((and (= fi 255) (zerop si)) body)
+                                          ((and (= fi 255) (= si 255)) edge)
+                                          (t (rounded-surface-pixel fi si br bg bb
+                                                                    orr og ob alpha)))))
+                        (when (and glow (< fi 255))
+                          (let ((ga (min (- 255 (ldb (byte 8 24) pixel))
+                                         (round (* (bar-glow-alpha d grad peak)
+                                                   (- 1.0 f))))))
+                            (when (plusp ga)
+                              ;; Packed add: the glow alpha is capped at 255
+                              ;; less the body alpha, and no premultiplied
+                              ;; channel exceeds its alpha, so no channel
+                              ;; carries into the next.
+                              (setf pixel (+ pixel (make-argb gr gg gb :alpha ga))))))
+                        (setf last-d d
+                              last-pixel pixel)))
+                    (put-pixel-argb ptr width height x y last-pixel)))))))))))
 
 (defun bar-free-static (state)
   "Release STATE's cached static layers and module scratch buffer."
