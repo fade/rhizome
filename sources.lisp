@@ -117,3 +117,71 @@ Every other source keeps its sets."
   (remove-source-key-bindings :config)
   (remhash :config *window-rule-sources*)
   (setf (getf *config* :window-rules) (effective-window-rules)))
+
+(defun source-binding-keys (spec)
+  "The key list SPEC names, SPEC being a spec as note-source-binding
+records it: (KEYSYM MODIFIERS) for the direct form, otherwise a key
+designator."
+  (if (and (consp spec) (integerp (first spec)))
+      (list (funcall (symbol-function 'make-key) (first spec) (second spec)))
+      (funcall (symbol-function 'ensure-key-sequence) spec)))
+
+(defun own-key-sequence-binding (map keys)
+  "Return the binding and doc of the last of KEYS in its keymap's own
+table, reached from MAP through the keymaps the earlier keys are bound
+to, and T as a third value; NIL when the sequence does not reach a
+binding of the last key's own keymap."
+  (flet ((call (name &rest args)
+           (apply (symbol-function name) args)))
+    (let ((current (call 'binding-keymap map)))
+      (loop for (key . more) on keys
+            while current
+            do (multiple-value-bind (found holder)
+                   (call 'keymap-lookup current key)
+                 (cond (more
+                        (setf current (call 'binding-keymap found)))
+                       ((and holder (eq holder current))
+                        (return
+                          (values found
+                                  (gethash (call 'keymap-key key)
+                                           (call 'keymap-docs current))
+                                  t)))
+                       (t (return nil))))))))
+
+(defun snapshot-config-source ()
+  "Return the :config source's registrations for restore-config-source:
+a plist of its window rules (:RULES), whether it holds a rule set
+(:RULES-PRESENT), and its bindings oldest first (:BINDINGS), each as
+(MAP SPEC KEYS BINDING DOC)."
+  (multiple-value-bind (rules present)
+      (gethash :config *window-rule-sources*)
+    (list :rules (copy-tree rules)
+          :rules-present present
+          :bindings
+          (loop for (map . spec) in (reverse (gethash :config
+                                                      *source-key-bindings*))
+                for keys = (source-binding-keys spec)
+                append (multiple-value-bind (binding doc found)
+                           (own-key-sequence-binding map keys)
+                         (when found
+                           (list (list map spec keys binding doc))))))))
+
+(defun restore-config-source (snapshot)
+  "Make the :config source's registrations those in SNAPSHOT, a value of
+snapshot-config-source. Bindings and rules :config made since the
+snapshot are undone first; other sources keep their sets. Return
+SNAPSHOT."
+  (remove-source-key-bindings :config)
+  (let ((*current-source* :config))
+    (dolist (entry (getf snapshot :bindings))
+      (destructuring-bind (map spec keys binding doc) entry
+        (note-source-binding map spec)
+        (funcall (symbol-function 'bind-key-sequence)
+                 map keys binding doc))))
+  (if (getf snapshot :rules-present)
+      (set-window-rules (getf snapshot :rules) :source :config)
+      (remhash :config *window-rule-sources*))
+  (setf (getf *config* :window-rules) (effective-window-rules))
+  (when (fboundp 'mark-key-grabs-dirty)
+    (funcall (symbol-function 'mark-key-grabs-dirty)))
+  snapshot)

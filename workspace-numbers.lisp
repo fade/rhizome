@@ -317,6 +317,24 @@ state itself is left as it is."
   "Forget every count set by add-workspace or remove-workspace."
   (clrhash *workspace-count-overrides*))
 
+(defun workspace-count-overrides-snapshot ()
+  "Return a copy of the counts set by add-workspace and
+remove-workspace, for restore-workspace-count-overrides."
+  (let ((copy (make-hash-table
+               :test (hash-table-test *workspace-count-overrides*))))
+    (maphash (lambda (output count)
+               (setf (gethash output copy) count))
+             *workspace-count-overrides*)
+    copy))
+
+(defun restore-workspace-count-overrides (snapshot)
+  "Make the counts set by add-workspace and remove-workspace those in
+SNAPSHOT, a value of workspace-count-overrides-snapshot."
+  (clrhash *workspace-count-overrides*)
+  (maphash (lambda (output count)
+             (setf (gethash output *workspace-count-overrides*) count))
+           snapshot))
+
 ;;; --- Runtime add and remove ---
 
 (defun add-workspace (&optional (output (first (all-outputs))))

@@ -910,6 +910,10 @@ and the event when it was read."
       ;; Start the status bar if configured
       (bar-apply-config)
 
+      ;; A config notice from the startup load, now that the message
+      ;; window can show it
+      (show-pending-config-notice)
+
       ;; Idle locker (swayidle) if (:lock :idle-seconds) is set
       (start-idle-locker)
 
