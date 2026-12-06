@@ -281,7 +281,7 @@ what most apps actually use for 'the icon was clicked')."
   "A dbusmenu layout node: either (id props children) — the
 GetLayout root — or a VARIANT (sig id props children) — the
 recursive children, which arrive as variants with signature
-"ia{sv}av". Returns (id props children)."
+\"ia{sv}av\". Returns (id props children)."
   (if (stringp (first node))
       (rest node)                     ; variant: strip the signature
       node))

@@ -63,6 +63,16 @@
                   (list (list "v" 8
                               (list (funcall prop "label" "Kid"))
                               nil)))))
+      (ok "unwrap: a root node comes back unchanged"
+          (menu-unwrap (list 0 (list (funcall prop "label" "Root")) nil))
+          (list 0 (list (funcall prop "label" "Root")) nil))
+      ;; an unescaped quote in the docstring would end it early and
+      ;; leave a free variable reference in the body
+      (ok "unwrap: the docstring names the quoted variant signature"
+          (and (search "\"ia{sv}av\". Returns (id props children)."
+                       (documentation 'menu-unwrap 'function))
+               t)
+          t)
       (ok "accelerator marks are stripped"
           (menu-strip-accel "Pref_s") "Prefs"))
 
