@@ -649,10 +649,10 @@
 
         ;; --- boot: restore waits until connector names are known ---
         ;; The successor learns its windows and outputs from river
-        ;; before the output manager names any head: in the VM log the
-        ;; first done with named heads follows the first manage pass.
-        ;; Events go through the real registration functions and proxy
-        ;; hooks, in that order.
+        ;; before the output manager names any head: river sends its
+        ;; outputs and windows, and the manager's heads and done
+        ;; follow the first manage pass. Events go through the real
+        ;; registration functions and proxy hooks, in that order.
         (labels ((proxy () (make-instance 'wl:wl-proxy))
                  (deliver (proxy event &rest args)
                    (dolist (hook (wl:wl-proxy-hooks proxy))
@@ -673,7 +673,7 @@
                      (gethash proxy *outputs*)))
                  (arrive-heads ()
                    ;; Virtual-1 1280x800 at 0,0 and Virtual-2 1024x768
-                   ;; at 1280,0, as in the VM, then the done
+                   ;; at 1280,0, then the done
                    (loop for (name x width height)
                            in '(("Virtual-1" 0 1280 800)
                                 ("Virtual-2" 1280 1024 768))
