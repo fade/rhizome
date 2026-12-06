@@ -216,9 +216,18 @@ Returns (values value found-p)."
                     ;; The bar serves org.freedesktop.Notifications
                     ;; unless another process owns the name.
                     :timeout-seconds 5
-                    ;; Seconds a notification that asks for the
-                    ;; server's default stays; nil keeps it until it
-                    ;; is dismissed
+                    ;; Seconds a normal notification that asks for
+                    ;; the server's default stays; nil keeps it until
+                    ;; it is dismissed
+                    :low (:timeout-seconds 3)
+                    :critical (:timeout-seconds nil)
+                    ;; Per urgency level (:low, :normal, :critical):
+                    ;; :timeout-seconds replaces the default above
+                    ;; for that level (nil stays until dismissed), and
+                    ;; :border-width sets the message window border
+                    ;; in pixels, up to 8 (unset: 1, 2, and 4). A
+                    ;; critical notification ignores the sender's
+                    ;; expire_timeout.
                     )
     :displays (:layout ()
                ;; Output positions, applied at startup, on hotplug,

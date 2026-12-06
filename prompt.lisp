@@ -346,13 +346,15 @@ tall enough for every candidate row up to *prompt-max-rows*."
   (reassert-seat-focus))
 
 (defun rhizome-rounded-clear (ptr width height r g b
-                              &key (border :prompt-border))
+                              &key (border :prompt-border) (border-width 1))
   "The shared surface treatment for message window and prompts:
-rounded corners with a hairline border in the colour of the theme
-element BORDER, routed through paint-rounded-surface (surface.lisp)."
+rounded corners with a BORDER-WIDTH pixel border in the colour of the
+theme element BORDER, routed through paint-rounded-surface
+(surface.lisp)."
   (multiple-value-bind (ar ag ab) (theme-rgb border)
     (paint-rounded-surface ptr width height r g b
                            :alpha (bar-surface-alpha)
                            :radius (config-getf '(:bar) :corner-radius
                                      :default 8)
-                           :border-r ar :border-g ag :border-b ab)))
+                           :border-r ar :border-g ag :border-b ab
+                           :border-width border-width)))

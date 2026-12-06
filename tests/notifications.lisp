@@ -647,7 +647,8 @@ and the window manager's parser interns nothing."
           (list id summary (list body)))
       (ok "the request holds only known keys, strings, and integers"
           (loop for (key value) on request by #'cddr
-                always (and (member key '(:id :app :summary :lines :seconds))
+                always (and (member key '(:id :app :summary :lines :seconds
+                                         :urgency))
                             (or (null value) (integerp value)
                                 (stringp value)
                                 (and (listp value)
@@ -724,8 +725,8 @@ deadline."
   (let ((shown nil)
         (real (symbol-function 'show-message)))
     (setf (symbol-function 'show-message)
-          (lambda (text &optional (seconds 3) color)
-            (declare (ignore text color))
+          (lambda (text &optional (seconds 3) color level)
+            (declare (ignore text color level))
             (push seconds shown)))
     (unwind-protect
          (progn
@@ -838,8 +839,8 @@ deadline."
   (let ((shown nil)
         (real (symbol-function 'show-message)))
     (setf (symbol-function 'show-message)
-          (lambda (text &optional seconds color)
-            (declare (ignore seconds color))
+          (lambda (text &optional seconds color level)
+            (declare (ignore seconds color level))
             (push text shown)))
     (unwind-protect
          (ok "notification-show with an integer :lines answers usage"
@@ -851,6 +852,237 @@ deadline."
                    shown)
              '(t nil))
       (setf (symbol-function 'show-message) real))))
+
+(defmacro ok-guarded (name form expected)
+  "OK on the values of FORM and EXPECTED. An error in FORM is reported
+as (:ERROR TEXT) and one in EXPECTED as (:EXPECTED-ERROR TEXT), so
+either counts as one failure and the assertions after it still run."
+  (flet ((guard (form marker)
+           `(handler-case ,form
+              (error (e) (list ,marker (princ-to-string e))))))
+    `(ok ,name ,(guard form :error) ,(guard expected :expected-error))))
+
+(defun test-urgency-hint ()
+  "The freedesktop urgency hint selects the level; an absent or
+malformed hint is normal."
+  (flet ((level (hints)
+           (notification-urgency-level hints)))
+    (ok-guarded "urgency 0 is low" (level '(("urgency" ("y" . 0)))) :low)
+    (ok-guarded "urgency 1 is normal" (level '(("urgency" ("y" . 1)))) :normal)
+    (ok-guarded "urgency 2 is critical" (level '(("urgency" ("y" . 2))))
+                :critical)
+    (ok-guarded "no hints is normal" (level nil) :normal)
+    (ok-guarded "hints without urgency are normal"
+                (level '(("category" ("s" . "email")))) :normal)
+    (ok-guarded "an urgency past 2 is normal"
+                (level '(("urgency" ("y" . 7)))) :normal)
+    (ok-guarded "a string urgency is normal"
+                (level '(("urgency" ("s" . "2")))) :normal)
+    (ok-guarded "an urgency that is not a variant is normal"
+                (level '(("urgency" 2))) :normal)
+    (ok-guarded "hints that are not a list of entries are normal"
+                (list (level '(:junk 5)) (level "junk")) '(:normal :normal))
+    (ok-guarded "an urgency sent as another integer type is read"
+                (level '(("urgency" ("i" . 2)))) :critical))
+  (let* ((type (parse-dbus-signature "a{sv}"))
+         (buffer (make-dbus-buffer)))
+    (dbus-marshal buffer type '(("urgency" ("y" . 2)) ("category" ("s" . "im"))))
+    (ok-guarded "a marshalled urgency hint reads back as critical"
+                (notification-urgency-level
+                  (dbus-unmarshal (coerce buffer
+                                          '(simple-array (unsigned-byte 8) (*)))
+                                  type 0))
+                :critical))
+  (test-reset)
+  (flet ((notify-level (hints)
+           (let ((id (first (nth-value
+                              1 (notification-handle-notify
+                                  (make-dbus-message
+                                    :type +dbus-msg-call+
+                                    :fields '((7 . ":1.9"))
+                                    :body (list "app" 0 "" "s" "" nil hints -1))
+                                  :fake)))))
+             (getf (notification-find id) :level))))
+    (ok-guarded "Notify keeps a critical hint"
+                (notify-level '(("urgency" ("y" . 2)))) :critical)
+    (ok-guarded "Notify keeps a low hint"
+                (notify-level '(("urgency" ("y" . 0)))) :low)
+    (ok-guarded "Notify with a malformed urgency is normal"
+                (notify-level '(("urgency" ("s" . "high")))) :normal)
+    (ok-guarded "Notify without hints is normal" (notify-level nil) :normal)))
+
+(defun test-urgency-expiry ()
+  "Each level's expiry, and the rule for a sender's expire_timeout."
+  (let ((saved *config*))
+    (unwind-protect
+         (flet ((expires (level timeout)
+                  (test-reset)
+                  (let ((id (notification-notify "app" 0 "s" "" timeout 1000
+                                                 level)))
+                    (getf (notification-find id) :expires))))
+           (setf *config* (default-config))
+           (ok-guarded "a low notification asking for the default stays 3 seconds"
+                       (expires :low -1) 4000)
+           (ok-guarded "a normal notification asking for the default stays (:notifications :timeout-seconds)"
+                       (expires :normal -1) 6000)
+           (ok-guarded "a critical notification asking for the default never expires"
+                       (expires :critical -1) nil)
+           (ok-guarded "a low notification is shorter than a normal one"
+                       (< (expires :low -1) (expires :normal -1)) t)
+           (ok-guarded "a sender's expire_timeout sets a low notification's expiry"
+                       (expires :low 500) 1500)
+           (ok-guarded "a sender's expire_timeout sets a normal notification's expiry"
+                       (expires :normal 500) 1500)
+           (ok-guarded "a sender's expire_timeout never expires a critical notification"
+                       (expires :critical 500) nil)
+           (ok-guarded "expire_timeout 0 keeps a low notification"
+                       (expires :low 0) nil)
+           (ok-guarded "a notification opened without a level is normal"
+                       (progn (test-reset)
+                              (getf (notification-find
+                                      (notification-notify "app" 0 "s" "" -1 0))
+                                    :level))
+                       :normal)
+           (setf *config* (merge-plist *config*
+                                       '(:notifications
+                                         (:low (:timeout-seconds 1)
+                                          :normal (:timeout-seconds 8)
+                                          :critical (:timeout-seconds 30)))))
+           (ok-guarded "(:notifications :low :timeout-seconds) sets the low default"
+                       (expires :low -1) 2000)
+           (ok-guarded "(:notifications :normal :timeout-seconds) overrides (:notifications :timeout-seconds)"
+                       (expires :normal -1) 9000)
+           (ok-guarded "(:notifications :critical :timeout-seconds) lets a critical notification expire"
+                       (expires :critical -1) 31000)
+           (ok-guarded "a sender's expire_timeout still never sets a critical expiry"
+                       (expires :critical 500) 31000)
+           (setf *config* (merge-plist *config*
+                                       '(:notifications
+                                         (:low (:timeout-seconds nil)))))
+           (ok-guarded "a low :timeout-seconds of nil keeps it until dismissed"
+                       (expires :low -1) nil))
+      (setf *config* saved)
+      (test-reset))))
+
+(defun test-urgency-request ()
+  "The level crosses to the window manager and reaches the message
+window."
+  (flet ((sent-urgency (level)
+           (test-reset)
+           (notification-notify "app" 0 "s" "" 0 0 level)
+           (notifications-tick 0)
+           (getf (test-show-request (car (last (test-wm-lines))))
+                 :urgency :absent)))
+    (ok-guarded "a low notification crosses as urgency 0" (sent-urgency :low) 0)
+    (ok-guarded "a normal notification crosses as urgency 1"
+                (sent-urgency :normal) 1)
+    (ok-guarded "a critical notification crosses as urgency 2"
+                (sent-urgency :critical) 2))
+  (ok-guarded "a request with :urgency 2 parses"
+              (notification-read-request "(:ID 1 :URGENCY 2)")
+              '(:id 1 :urgency 2))
+  (ok-guarded "an :urgency past 2 is refused"
+              (notification-read-request "(:ID 1 :URGENCY 3)") nil)
+  (ok-guarded "a string :urgency is refused"
+              (notification-read-request "(:ID 1 :URGENCY \"2\")") nil)
+  (let ((shown nil)
+        (real (symbol-function 'show-message)))
+    (setf (symbol-function 'show-message)
+          (lambda (text &optional seconds color level)
+            (declare (ignore text color))
+            (push (list seconds level) shown)))
+    (unwind-protect
+         (progn
+           (execute-command nil :notification-show
+                            '("(:ID 1 :SUMMARY \"s\" :SECONDS NIL :URGENCY 2)"))
+           (execute-command nil :notification-show
+                            '("(:ID 2 :SUMMARY \"s\" :SECONDS 4 :URGENCY 0)"))
+           (execute-command nil :notification-show
+                            '("(:ID 3 :SUMMARY \"s\" :SECONDS 6)"))
+           (ok "the message window shows each notification at its level"
+               (reverse shown) '((nil :critical) (4 :low) (6 :normal))))
+      (setf (symbol-function 'show-message) real)))
+  (test-reset))
+
+(defun test-urgency-style ()
+  "Each level draws in its own elements, which fall back to the message
+window's, with a border that widens as the level rises."
+  (let ((saved *config*))
+    (unwind-protect
+         (progn
+           (setf *config* (default-config))
+           (clear-theme-cache)
+           (ok-guarded "border widths widen from low to critical"
+                       (mapcar #'notification-border-width
+                               '(:low :normal :critical))
+                       '(1 2 4))
+           (ok-guarded "the cue table carries the level widths"
+                       (mapcar (lambda (state) (state-cue state :width))
+                               '(:notification-low :notification-normal
+                                 :notification-critical))
+                       '(1 2 4))
+           (ok-guarded "the cue table stays consistent" (state-cue-conflicts) nil)
+           (ok-guarded "no state pair is told apart by hue alone"
+                       (hue-only-state-pairs) nil)
+           (ok-guarded "an ordinary message draws in the message elements with a hairline"
+                       (message-style nil)
+                       '(:background :message-background :text :message-text
+                         :border :message-border :border-width 1))
+           (ok-guarded "a critical notification draws in its own elements"
+                       (message-style :critical)
+                       '(:background :notification-critical-background
+                         :text :notification-critical-text
+                         :border :notification-critical-border
+                         :border-width 4))
+           (dolist (level '(:low :normal :critical))
+             (dolist (part '(:background :text :border))
+               (ok-guarded (format nil "the ~(~A ~A~) follows the message window's by default"
+                                   level part)
+                           (theme-color (getf (message-style level) part))
+                           (theme-color (getf (message-style nil) part)))))
+           (setf *config* (merge-plist *config*
+                                       '(:theme (:elements
+                                                 (:message-border "#102030")))))
+           (ok-guarded "each level's border follows a changed :message-border"
+                       (mapcar #'theme-color
+                               '(:notification-low-border
+                                 :notification-normal-border
+                                 :notification-critical-border))
+                       '("#102030" "#102030" "#102030"))
+           (setf *config* (merge-plist *config*
+                                       '(:theme (:elements
+                                                 (:notification-critical-border
+                                                  "#ffffff")))))
+           (ok-guarded "a level's own element overrides the fallback"
+                       (mapcar #'theme-color
+                               '(:notification-low-border
+                                 :notification-normal-border
+                                 :notification-critical-border))
+                       '("#102030" "#102030" "#ffffff"))
+           (setf *config* (merge-plist *config*
+                                       '(:notifications
+                                         (:low (:border-width 0)
+                                          :normal (:border-width "x")
+                                          :critical (:border-width 6)))))
+           (ok-guarded "a configured border width replaces the default; one that is not a positive integer is ignored"
+                       (mapcar #'notification-border-width
+                               '(:low :normal :critical))
+                       '(1 2 6))
+           (setf *config* (merge-plist *config*
+                                       '(:notifications
+                                         (:critical (:border-width 100)))))
+           (ok-guarded "a configured border width stops at 8 pixels"
+                       (notification-border-width :critical) 8)
+           (setf *config* (default-config))
+           (ok-guarded "a wider border adds its extra width to the message height"
+                       (- (message-height-for "a" 3) (message-height-for "a"))
+                       6)
+           (ok-guarded "a critical notification's text wraps inside its wider border"
+                       (- (notification-text-width nil)
+                          (notification-text-width :critical))
+                       6))
+      (setf *config* saved)
+      (clear-theme-cache))))
 
 (defun test-run-all ()
   (test-ids-and-markup)
@@ -866,6 +1098,10 @@ deadline."
   (test-wrap)
   (test-no-expiry)
   (test-wm-commands)
+  (test-urgency-hint)
+  (test-urgency-expiry)
+  (test-urgency-request)
+  (test-urgency-style)
   (test-disabled)
   (test-bus))
 
