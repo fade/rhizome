@@ -129,6 +129,12 @@ for the bar's :accent.")
   "Urgency level of the visible message: :low, :normal, or :critical
 for a desktop notification, NIL for any other message.")
 
+(defvar *message-text-builder* nil
+  "A function of one argument, the width in pixels of the message
+window's text area, that returns the visible message's text set out
+for that width, or NIL for a message whose text is fixed. SHOW-MESSAGE
+sets it to NIL.")
+
 (defun message-style (level)
   "How the message window draws a message at LEVEL, as a plist:
 :background, :text, and :border name theme elements, and :border-width
@@ -167,7 +173,8 @@ Newlines start new lines, and a line wider than the window wraps."
   (incf *message-serial*)
   (setf *last-message* text
         *message-color* color
-        *message-level* level)
+        *message-level* level
+        *message-text-builder* nil)
   (unless (and *compositor* *shm* *layer-shell*)
     (format t "~&; Rhizome: ~A~%" text)
     (return-from show-message))
@@ -232,9 +239,10 @@ height allows (see MESSAGE-MAX-LINES)."
                            (message-configure-handler
                              state layer-surface serial width height)))
                         (:closed
-                         ;; Often its output went away. The message
-                         ;; stays the visible one, so MESSAGE-DRAIN opens
-                         ;; it again once the current output changes.
+                         ;; The compositor closed the window, often
+                         ;; because its output went away. The message
+                         ;; is kept, and MESSAGE-DRAIN opens it again
+                         ;; once the current output or its size changes.
                          (bar-destroy-shm state)
                          (setf (gethash :closed state) t))))
                     (wl:wl-proxy-hooks layer-surface))
@@ -247,7 +255,9 @@ height allows (see MESSAGE-MAX-LINES)."
               ;; Store the text for the first render (configure will
               ;; create the buffer)
               (setf (gethash :text state) text)
-              (wl:wl-surface.commit surface)))))))
+              (wl:wl-surface.commit surface)))))
+    (setf (gethash :output-size *message-state*)
+          (message-output-size output))))
 
 (defun message-render (text)
   "Render TEXT into the message surface, one line per newline and
@@ -307,24 +317,48 @@ cut, and *MESSAGE-CUT-MARKER* takes the last line."
         (error (e)
           (format t "~&; Rhizome: error hiding message: ~A~%" e))))))
 
+(defun message-output-size (output)
+  "OUTPUT's size as (WIDTH . HEIGHT), or NIL when OUTPUT is NIL."
+  (and output (cons (output-width output) (output-height output))))
+
+(defun message-text-for (output)
+  "The visible message's text for its window on OUTPUT: the text
+*MESSAGE-TEXT-BUILDER* sets out for that window's text area when it is
+set, else the text shown."
+  (if *message-text-builder*
+      (funcall *message-text-builder*
+               (- (message-width-for output) 16
+                  (* 2 (message-inset *message-level*))))
+      (gethash :text *message-state* (or *last-message* ""))))
+
 (defun message-follow-current-output ()
-  "Re-open the visible message on the current output when its window
-is on another, with the same text, level, and expiry. A window the
-compositor closed opens again once the current output differs from the
-one it was on. The message serial is unchanged: the message on screen
-is the same one."
+  "Open the visible message again on the current output when its window
+is on another output, and resize it when the size of its output has
+changed, keeping its level and expiry; the text is MESSAGE-TEXT-FOR's.
+A window the compositor closed opens again once the current output or
+its size differs from the one it was on. The message serial is
+unchanged: the message on screen is the same one. On an error, log it
+and hide the message."
   (let ((state *message-state*))
-    (when (and (hash-table-p state)
-               *compositor* *shm* *layer-shell*)
-      (let ((wl-output (layer-surface-output)))
-        (unless (eq wl-output (gethash :wl-output state))
-          (message-show-surface (gethash :text state (or *last-message* ""))
-                                *message-level*
-                                *message-expiry*))))))
+    (when (and state *compositor* *shm* *layer-shell*)
+      (handler-case
+          (let ((output (current-output)))
+            (unless (and (eq (layer-surface-output output)
+                             (gethash :wl-output state))
+                         (equal (message-output-size output)
+                                (gethash :output-size state)))
+              (message-show-surface (message-text-for output)
+                                    *message-level*
+                                    *message-expiry*)))
+        (error (e)
+          (format t "~&; Rhizome: error moving message: ~A~%" e)
+          (message-hide))))))
 
 (defun message-drain ()
   "Hide the message when its expiry passes, else move it to the current
-output when it shows on another. Called from the main loop."
+output when it shows on another, or resize it when its output's size
+changed (see MESSAGE-FOLLOW-CURRENT-OUTPUT). Called from the main
+loop."
   (when *message-state*
     (if (and *message-expiry*
              (>= (get-universal-time) *message-expiry*))

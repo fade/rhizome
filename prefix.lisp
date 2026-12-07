@@ -138,10 +138,10 @@ the surface maps and receives keyboard focus."
 
 (defun drop-queued-window-focus ()
   "Remove the queued focus requests that name a window, keeping queued
-focus clears, and write a [focus] line for each one removed. Returns
-the number removed. A window focus sent before the capture surface
-maps gives that window the keys typed in the sequence; closing the
-capture queues each seat's focused window again."
+focus clears, and write a [focus] line for each one removed. Return
+the number removed. A window focus sent while the capture surface is
+open, or before it maps, gives that window the keys typed in the
+sequence; closing the capture queues each seat's focused window again."
   (let ((dropped (remove-if-not #'car *pending-focus-requests*)))
     (dolist (r dropped)
       (focus-log "dropped-for-capture"
@@ -190,7 +190,7 @@ queued window focus requests (see DROP-QUEUED-WINDOW-FOCUS)."
         (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity
           layer-surface :exclusive)
         (setf *prefix-mode-active* t)
-        ;; A sequence just left queued the window's focus again
+        ;; A sequence that just ended queued the window's focus again
         (drop-queued-window-focus)
         (wl:wl-surface.commit surface)))))
 
@@ -248,8 +248,7 @@ created."
         (setf *key-sequence-output* nil)))
     (when *prefix-mode-active*
       ;; which-key: show the available follow-up keys
-      (show-message (which-key-text *prefix-label* map)
-                    (prefix-indicator-seconds)))))
+      (show-which-key *prefix-label* map (prefix-indicator-seconds)))))
 
 (defun exit-prefix-mode ()
   "End the prefix chain and destroy the capture surface. Clears all
@@ -367,8 +366,8 @@ within a key sequence. Returns T."
                     *prefix-expiry* (+ (get-universal-time)
                                        (prefix-indicator-seconds)))
               ;; which-key: the available follow-up keys
-              (show-message (which-key-text (prefix-title typed) map)
-                            (prefix-indicator-seconds)))
+              (show-which-key (prefix-title typed) map
+                              (prefix-indicator-seconds)))
              ;; Action: run it, then end the chain, unless command mode
              ;; keeps the sequence armed for the next command
              (entry
@@ -381,8 +380,7 @@ within a key sequence. Returns T."
                          (setf *prefix-current-map* root
                                *prefix-keys* nil
                                *prefix-expiry* (+ (get-universal-time) 60))
-                         (show-message (which-key-text (prefix-title nil) root)
-                                       60)))
+                         (show-which-key (prefix-title nil) root 60)))
                       (t
                        ;; The command still acts on the sequence's
                        ;; output; a sequence it opens keeps its own
@@ -647,9 +645,19 @@ than ROOM takes a line of its own."
   "Display text listing MAP's bindings titled with the chain so far
 (TITLE), as many entries to a line as fit ROOM pixels, by default the
 text area of the message window on the current output. A line breaks
-only between entries; an entry wider than ROOM takes a line of its own."
+only between entries; an entry wider than ROOM takes a line of its own,
+and the message window wraps it."
   (format nil "~A:~%~{~A~^~%~}"
           title (which-key-rows (which-key-entries map) room)))
+
+(defun show-which-key (title map seconds)
+  "Show WHICH-KEY-TEXT for TITLE and MAP for SECONDS. A help message
+that moves to an output of another width, or whose output changes
+size, is set out again for the new width (see
+*MESSAGE-TEXT-BUILDER*)."
+  (show-message (which-key-text title map) seconds)
+  (setf *message-text-builder*
+        (lambda (room) (which-key-text title map room))))
 
 ;;; --- Command mode: sticky prefix ---
 
@@ -661,7 +669,7 @@ minute without a key."
   (when *prefix-mode-active*
     (setf *prefix-command-mode* t
           *prefix-expiry* (+ (get-universal-time) 60))
-    (show-message (which-key-text *prefix-label* *prefix-root-map*) 60)))
+    (show-which-key *prefix-label* *prefix-root-map* 60)))
 
 (defun sticky-keymap (maps &optional label)
   "Return a binding that enters MAPS as a sticky key sequence (see

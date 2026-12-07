@@ -3,10 +3,13 @@
 ;;; ask for their layer surface on the wl_output of the current output,
 ;;; and on no output (river places them) when there is no current output
 ;;; or it has no bound wl_output. A message showing on another output
-;;; moves to the current output when that changes, a live message whose
-;;; window the compositor closes opens again there, and the message
-;;; window fits a narrow or short output with every line inside it. The
-;;; which-key help never splits an entry between lines.
+;;; moves to the current output when that changes, and resizes when a
+;;; mode change resizes its own output. A live message whose window the
+;;; compositor closes opens again there, and an error while a message
+;;; moves hides it. The message window fits a narrow or short output
+;;; with every line inside it. The which-key help keeps each entry
+;;; narrower than the window on one line, after a move too; only an
+;;; entry wider than the window wraps.
 ;;;
 ;;; Stubbed: the Wayland requests, text drawing and the window clear,
 ;;; and the manage and focus requests. The compositor, wl_shm, and layer
@@ -388,7 +391,7 @@ area appears whole within one of LINES."
                           width)
                   (and size (fits-window-p lines (first size)))
                   t)
-              (ok (format nil "the which-key help on a ~D-pixel output never splits an entry"
+              (ok (format nil "the which-key help on a ~D-pixel output keeps each entry that fits on one line"
                           width)
                   (and size (listp lines) (entries-whole-p entries lines (first size)))
                   t)
@@ -434,6 +437,99 @@ area appears whole within one of LINES."
           (ok "the notification's record still hides the message opened again"
               *message-state*
               nil)))
+      (clear-message)
+
+      ;; --- An error while a message moves ---
+
+      (reset-outputs)
+      (let ((create (symbol-function 'wl:wl-compositor.create-surface)))
+        (select (make-output :left 41 2560))
+        (let ((right (make-output :right 42 1920)))
+          (setf *wl-output-proxies* '((:wl-right . 42) (:wl-left . 41)))
+          (clear-message)
+          (check (show-message "moving" 30))
+          (select right))
+        (setf (symbol-function 'wl:wl-compositor.create-surface)
+              (lambda (&rest a)
+                (declare (ignore a))
+                (error "create-surface refused in test")))
+        (let ((log (check (with-output-to-string (*standard-output*)
+                            (message-drain)))))
+          (setf (symbol-function 'wl:wl-compositor.create-surface) create)
+          (ok "an error while a message moves returns from the drain"
+              (stringp log)
+              t)
+          (ok "an error while a message moves hides the message"
+              *message-state*
+              nil)
+          (ok "an error while a message moves is logged"
+              (and (stringp log) (search "create-surface refused in test" log) t)
+              t)))
+      (clear-message)
+
+      ;; --- The which-key help moved to a narrower output ---
+
+      (reset-outputs)
+      (let ((wide (make-output :help-wide 47 1920))
+            (narrow (make-output :help-narrow 48 400))
+            (entries (help-entries *prefix-map*)))
+        (setf *wl-output-proxies* '((:wl-wide . 47) (:wl-narrow . 48))
+              *requests* nil
+              *sizes* nil)
+        (select wide)
+        (check (enter-prefix-mode))
+        (select narrow)
+        (check (message-drain))
+        (let* ((size (message-size))
+               (lines (and size (check (draw-message)))))
+          (ok "the which-key help moves to the narrow output that becomes current"
+              (request-output "rhizome-message")
+              :wl-narrow)
+          (ok "the which-key help moved to a narrow output fits its window"
+              (and size (fits-window-p lines (first size)))
+              t)
+          (ok "the which-key help moved to a narrow output keeps each entry that fits on one line"
+              (and size (listp lines) (entries-whole-p entries lines (first size)))
+              t))
+        (check (exit-prefix-mode)))
+      (clear-message)
+
+      ;; --- A mode change on the message's output ---
+
+      (reset-outputs)
+      (let ((out (make-output :resized 49 1920)))
+        (setf *wl-output-proxies* '((:wl-resized . 49)))
+        (select out)
+        (clear-message)
+        (check (show-message *long-line* 60))
+        (setf (output-width out) 400)
+        (check (message-drain))
+        (let ((size (message-size)))
+          (ok "a message narrows when a mode change narrows its output"
+              (and size (< 0 (first size) 400))
+              t)
+          (ok "every line of a message narrowed by a mode change fits its window"
+              (and size (fits-window-p (check (draw-message)) (first size)))
+              t)
+          (ok "a message resized by a mode change keeps its window"
+              (requests-under "rhizome-message")
+              1)))
+      (clear-message)
+
+      (reset-outputs)
+      (let ((out (make-output :shortened 50 1920 1080)))
+        (setf *wl-output-proxies* '((:wl-shortened . 50)))
+        (select out)
+        (clear-message)
+        (check (show-message (format nil "~{line ~D~^~%~}"
+                                     (loop for i from 1 to 30 collect i))
+                             60))
+        (setf (output-height out) 200)
+        (check (message-drain))
+        (let ((size (message-size)))
+          (ok "a message shortens when a mode change shortens its output"
+              (and size (<= (+ (second size) 60 (* 2 *message-output-margin*)) 200))
+              t)))
       (clear-message)
 
       ;; --- A wl_output global going away ---
