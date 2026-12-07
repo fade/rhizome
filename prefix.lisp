@@ -138,10 +138,10 @@ the surface maps and receives keyboard focus."
 
 (defun drop-queued-window-focus ()
   "Remove the queued focus requests that name a window, keeping queued
-focus clears, and write a [focus] line for each one removed. Returns
-the number removed. A window focus sent before the capture surface
-maps gives that window the keys typed in the sequence; closing the
-capture queues each seat's focused window again."
+focus clears, and write a [focus] line for each one removed. Return
+the number removed. A window focus sent while the capture surface is
+open, or before it maps, gives that window the keys typed in the
+sequence; closing the capture queues each seat's focused window again."
   (let ((dropped (remove-if-not #'car *pending-focus-requests*)))
     (dolist (r dropped)
       (focus-log "dropped-for-capture"
@@ -190,7 +190,7 @@ queued window focus requests (see DROP-QUEUED-WINDOW-FOCUS)."
         (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity
           layer-surface :exclusive)
         (setf *prefix-mode-active* t)
-        ;; A sequence just left queued the window's focus again
+        ;; A sequence that just ended queued the window's focus again
         (drop-queued-window-focus)
         (wl:wl-surface.commit surface)))))
 

@@ -297,7 +297,99 @@
               (pending)
               '((nil :seat-1)))
           (with-output-to-string (*standard-output*)
-            (exit-prefix-mode)))))
+            (exit-prefix-mode)))
+
+        ;; Window focus that arrives while a key sequence is open: a
+        ;; window mapped, the focused window closed, an IPC command
+        (labels ((tiled-world ()
+                   ;; One output showing workspace 1, one seat
+                   (reset)
+                   (setf *outputs* (make-hash-table)
+                         *output-workspace* (make-hash-table)
+                         *window-workspace* (make-hash-table)
+                         *minimized-windows* (make-hash-table)
+                         *window-number-map* (make-hash-table)
+                         *frame-trees* (make-hash-table :test 'equal)
+                         *current-frames* (make-hash-table :test 'equal)
+                         *scroll-states* (make-hash-table :test 'equal)
+                         *pending-autofocus* nil
+                         *selected-output* nil
+                         *key-sequence-output* nil)
+                   (let ((out (make-instance 'rhizome-output :proxy :lf-out
+                                             :width 1920 :height 1080)))
+                     (setf (gethash :lf-out *outputs*) out
+                           (gethash out *output-workspace*) 1)
+                     (values (new-seat :seat-1) out)))
+                 (tiled-win (proxy out)
+                   (let ((win (make-win proxy)))
+                     (setf (window-output win) out)
+                     (assign-window-workspace win 1)
+                     (frame-push-window win (frame-tree-for out 1))
+                     win))
+                 (focus-sent ()
+                   ;; The focus_window requests one manage pass sends
+                   (setf river nil)
+                   (with-output-to-string (*standard-output*)
+                     (flush-focus-requests))
+                   (reverse (remove-if-not (lambda (e) (eq (first e) :focus))
+                                           river)))
+                 (open-sequence ()
+                   (with-output-to-string (*standard-output*)
+                     (enter-prefix-mode)))
+                 (close-sequence ()
+                   (with-output-to-string (*standard-output*)
+                     (exit-prefix-mode))))
+          (multiple-value-bind (seat out) (tiled-world)
+            (focus-window (tiled-win :la out) seat)
+            (focus-sent)
+            (open-sequence)
+            ;; The manage pass's auto-focus of a newly mapped window
+            (setf *pending-autofocus* (tiled-win :lc out))
+            (with-output-to-string (*standard-output*)
+              (on-manage-sequence))
+            (ok "a window mapped during a key sequence is focused in the window manager"
+                (proxy-of (seat-focused-window seat))
+                :lc)
+            (ok "a window mapped during a key sequence gets no focus from river while it is open"
+                (focus-sent)
+                nil)
+            (close-sequence)
+            (ok "closing the key sequence focuses the window mapped during it"
+                (focus-sent)
+                '((:focus :seat-1 :lc))))
+          (multiple-value-bind (seat out) (tiled-world)
+            (let ((a (tiled-win :la out)))
+              (tiled-win :lb out)
+              (focus-window a seat)
+              (focus-sent)
+              (open-sequence)
+              (with-output-to-string (*standard-output*)
+                (handle-window-event a :closed))
+              (ok "closing the focused window during a key sequence sends no window focus while it is open"
+                  (focus-sent)
+                  nil)
+              (close-sequence)
+              (ok "closing the key sequence focuses the window that took over from the closed one"
+                  (focus-sent)
+                  '((:focus :seat-1 :lb)))))
+          (multiple-value-bind (seat out) (tiled-world)
+            (let ((a (tiled-win :la out)))
+              (tiled-win :lb out)
+              (focus-window a seat)
+              (focus-sent)
+              (open-sequence)
+              (with-output-to-string (*standard-output*)
+                (ipc-dispatch-line "focus-next"))
+              (ok "an IPC focus command during a key sequence moves focus in the window manager"
+                  (proxy-of (seat-focused-window seat))
+                  :lb)
+              (ok "an IPC focus command during a key sequence sends no window focus while it is open"
+                  (focus-sent)
+                  nil)
+              (close-sequence)
+              (ok "closing the key sequence focuses the window the IPC command chose"
+                  (focus-sent)
+                  '((:focus :seat-1 :lb))))))))
 
     (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
     (unless (zerop fail) (uiop:quit 1))))

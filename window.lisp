@@ -606,7 +606,12 @@ context: called from the manage pass). Dead windows are dropped.
 A queued NIL window sends clear_focus for its seat.
 Each request sent or dropped writes a [focus] line; a focus_window for
 the window last sent on that seat is flagged REPEAT, since river
-ignores a focus_window for the window it already focuses."
+ignores a focus_window for the window it already focuses.
+While a key sequence holds the prefix capture, queued window focus is
+dropped and only focus clears are sent (see DROP-QUEUED-WINDOW-FOCUS);
+closing the capture queues each seat's focused window again."
+  (when (prefix-capture-open-p)
+    (drop-queued-window-focus))
   (dolist (r (nreverse *pending-focus-requests*))
     (let ((win (car r)) (seat (cdr r)))
       (cond ((null win)
