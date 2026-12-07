@@ -951,7 +951,7 @@ key is logged once:
 =; Rhizome: display layout: no head matches "HDMI-A-9"=. An entry left
 out for another reason is logged once too: its output or relation
 target is disabled, another entry already placed its output, or its
-relations form a cycle. An output the layout does not name keeps its position unless a laid-out output would
+relations form a cycle. An output the layout does not name keeps its position unless a laid-out output, or an enabled output whose entry is left out, would
 overlap it. Such an output moves to the right of every other output,
 top-aligned with the laid-out ones, in connector order. An output the
 layout places another against is never moved.

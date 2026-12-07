@@ -420,16 +420,17 @@ plist per placed spec, in spec order:
   :mode   the mode to set (the override, else the current mode)
   :scale  the scale to set (the override, else the current scale)
 A spec whose head is absent, or whose relation names an absent head,
-is left out, and its head keeps its position. A head no spec names
-keeps its position unless a placed head would overlap it; such heads
-follow the placed specs in the result, each at the right of every
-other head and top-aligned with the placed ones, in name order. A
-head a relation places against is never moved. An invalid :scale or
-:position is ignored (see DISPLAY-LAYOUT-CLEAN-OPTIONS). The second
-value lists one log line per problem found: an invalid option, and a
-spec left out because its head is disabled or taken by another
-spec, or because its relation target is disabled, unplaced, or part
-of a cycle."
+is left out, as is a spec skipped for a cause listed below. The head
+of a spec left out keeps its position. A head no spec names keeps its
+position unless a placed head, or the enabled head of a spec left
+out, would overlap it; such heads follow the placed specs in the result, each to
+the right of every other head and top-aligned with the placed ones,
+in name order. A head a relation places against is never moved. An
+invalid :scale or :position is ignored (see
+DISPLAY-LAYOUT-CLEAN-OPTIONS). The second value lists one log line
+per problem found: an invalid option, and a spec left out because its
+head is disabled or taken by another spec, or because its relation
+target is disabled, unplaced, or part of a cycle."
   (let* ((all-states states)
          (states (remove-if-not (lambda (state) (getf state :enabled))
                                 states))
@@ -606,23 +607,39 @@ of a cycle."
                                        (list (getf item :x) (getf item :y) w h)))
                                    plan)
                            (mapcar #'state-rect anchors)))
+             ;; the heads of skipped specs, which keep their position,
+             ;; mode, and scale
+             (occupied (append laid
+                               (loop for entry in entries
+                                     for state = (getf entry :state)
+                                     for pos = (getf state :position)
+                                     unless (gethash state placed)
+                                       collect (multiple-value-bind (w h)
+                                                   (display-logical-size
+                                                    (getf state :current-mode)
+                                                    (getf state :scale)
+                                                    (getf state :transform))
+                                                 (list (or (car pos) 0)
+                                                       (or (cdr pos) 0)
+                                                       w h)))))
              (unnamed (remove-if (lambda (state)
                                    (or (entry-for state) (member state anchors)))
                                  states))
              (movers (remove-if-not
                       (lambda (state)
                         (let ((rect (state-rect state)))
-                          (some (lambda (other) (overlap-p rect other)) laid)))
+                          (some (lambda (other) (overlap-p rect other))
+                                occupied)))
                       unnamed)))
         ;; An unnamed head the layout would overlap goes to the right of
         ;; every other head, top-aligned with the layout, in name order
         (when movers
           (let ((x (reduce #'max
-                           (append laid
+                           (append occupied
                                    (mapcar #'state-rect
                                            (set-difference unnamed movers)))
                            :key (lambda (rect) (+ (first rect) (third rect)))))
-                (y (reduce #'min laid :key #'second)))
+                (y (reduce #'min (or laid occupied) :key #'second)))
             (dolist (state movers)
               (setf plan (append plan
                                  (list (list :state state :x x :y y

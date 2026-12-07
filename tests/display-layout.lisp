@@ -347,6 +347,29 @@
            '(("DP-1" 3840 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)
              ("eDP-1" 5760 0)))
 
+      ;; A skipped spec's head keeps its position and stays occupied
+      (reset '(("DP-1" :primary t)
+               ("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :left-of "HDMI-A-1")))
+      (ghost :dvi-x 1920 :hdmi-x 3840)
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-1" "Dell Inc. DELL P2419H 5C1F3K2" (list dp) dp 0 0)
+        (head "eDP-1" "BOE 0x095F" (list dp) dp 0 0))
+      (try "a moved head goes right of the heads of a cycle"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-1" 0 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 3840 0)
+             ("eDP-1" 5760 0)))
+
+      (reset '(("DP-1" :primary t)
+               ("HDMI-A-1" :right-of "DP-9") ("DVI-D-1" :right-of "HDMI-A-1")))
+      (ghost :dvi-x 1920 :hdmi-x 3840)
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-1" "Dell Inc. DELL P2419H 5C1F3K2" (list dp) dp 0 0)
+        (head "eDP-1" "BOE 0x095F" (list dp) dp 1920 0))
+      (try "an unnamed head on a skipped spec's head moves"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-1" 0 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 3840 0)
+             ("eDP-1" 5760 0)))
+
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
       (ghost)
       (let ((off (mode 1920 1080 60)))
