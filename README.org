@@ -940,8 +940,8 @@ Explicit positions work too:
 
 The layout is applied when rhizome starts, whenever an output is
 plugged in or removed, and on =configure= or a config reload. It is
-sent only when it differs from the current layout, and each apply logs
-one line, such as
+sent only when it differs from the current layout, and each layout sent
+logs one line, such as
 =; Rhizome: display layout applied: HDMI-A-1 0,0 DVI-D-1 1920,0=, or a
 line saying it was rejected or cancelled. A layout cancelled because
 the outputs changed is sent again, and an apply that arrives while an

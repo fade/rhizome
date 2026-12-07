@@ -110,11 +110,12 @@ the result back to the hash."
 (defun display-logical-size (mode scale &optional (transform 0))
   "Logical size of a head showing MODE at SCALE under TRANSFORM, as
 (values w h): the mode's pixel size divided by SCALE and truncated,
-as wlroots computes an output's effective resolution, with width and
-height swapped for a transform that turns the head a quarter: an odd
-wl_output.transform value, or its keyword (:|90|, :|270|, :FLIPPED-90,
-:FLIPPED-270). 0 0 when MODE or its size is unknown; a missing or
-non-positive SCALE counts as 1."
+as wlroots computes an output's effective resolution.
+
+Width and height are swapped for a transform that turns the head a
+quarter: an odd wl_output.transform value, or one of the keywords
+:|90|, :|270|, :FLIPPED-90, and :FLIPPED-270. Returns 0 0 when MODE
+or its size is unknown. A missing or non-positive SCALE counts as 1."
   (let* ((info (and mode (gethash mode *display-modes*)))
          (scale (if (and (realp scale) (plusp scale)) scale 1))
          (w (truncate (or (getf info :width) 0) scale))
@@ -200,12 +201,12 @@ override. Returns T when the apply was sent."
 ;;;   :left-of KEY, :right-of KEY, :above KEY, :below KEY
 ;;;   :mode "WxH" or "WxH@HZ", :scale N
 ;;; "Primary" names only the anchor of relative placement: river has
-;;; no primary output. Heads placed from :position or :primary are
-;;; shifted together so their minimum x and y are 0. A head placed
-;;; against an unnamed head is placed against its current position
-;;; and is not shifted. Any other unnamed head keeps its position
-;;; unless a placed head would overlap it, and then moves to the right
-;;; of every other head.
+;;; no primary output. Heads placed from :position or :primary, and
+;;; heads placed relative to them, are shifted together so their
+;;; minimum x and y are 0. A head placed against an unnamed head is
+;;; placed against its current position and is not shifted. Any other
+;;; unnamed head keeps its position unless a placed head would overlap
+;;; it, and then moves to the right of every other head.
 
 (defvar *display-layout-pending* nil
   "True while a configuration sent by DISPLAY-APPLY-LAYOUT awaits
