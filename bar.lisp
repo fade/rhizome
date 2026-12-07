@@ -2151,9 +2151,12 @@ only when the bar's recorded build equals it, and never when it is
 
 (defun bar-process-environ (pid)
   "The environment of process PID as a list of NAME=VALUE strings,
-from /proc/PID/environ. NIL when that file cannot be read."
+from /proc/PID/environ, decoded as UTF-8 with each byte that is not
+UTF-8 read as #\\?. NIL when that file cannot be read."
   (let ((env (ignore-errors
-               (uiop:read-file-string (format nil "/proc/~A/environ" pid)))))
+               (uiop:read-file-string (format nil "/proc/~A/environ" pid)
+                                      :external-format
+                                      '(:utf-8 :replacement #\?)))))
     (when env
       (remove "" (uiop:split-string env :separator (list (code-char 0)))
               :test #'string=))))
@@ -2293,8 +2296,8 @@ so a successor adopts the bar while it still loads."
         (reap-extra-bars *adopted-bar-pid*)
         (format t "~&; Rhizome: bar adopted (pid ~A)~%" *adopted-bar-pid*)
         (return-from start-bar))
-      ;; PIDS holds only bars whose display name matches this WM's
-      ;; (see bar-process-ours-p): a bar on another display name, or
+      ;; PIDS holds only bars on this WM's display socket (see
+      ;; bar-process-ours-p): a bar on another display, or
       ;; one whose environment cannot be read, is left running
       (dolist (pid pids)
         (format t "~&; Rhizome: bar ~A ~:[has no build file~;~
@@ -2330,7 +2333,7 @@ so a successor adopts the bar while it still loads."
 while that pid is still a bar process (see run-bar-pids), then every
 other bar of this display (see external-bar-pids) by pid, deleting the
 build file of each bar stopped by pid. Any other bar, on another
-display name or with an environment that cannot be read, is left
+display or with an environment that cannot be read, is left
 running. WM process only."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from stop-bar))
@@ -2362,31 +2365,40 @@ adopted instead of launching a fresh one. A WM restart (detach, crash
 recovery) leaves the bar running — the successor adopts it, and the
 ~40-second cold-start black strip (#9) never happens.")
 
-(defun wayland-display-name (value)
-  "The display name in the WAYLAND_DISPLAY value VALUE: its last path
-component, or \"wayland-0\", the display libwayland connects to, when
-VALUE is NIL or empty. A full socket path and a bare name of one
-display give the same name."
-  (if (plusp (length value))
-      (subseq value (1+ (or (position #\/ value :from-end t) -1)))
-      "wayland-0"))
+(defun wayland-socket-path (display runtime-dir)
+  "The socket a Wayland client connects to with WAYLAND_DISPLAY set to
+DISPLAY and XDG_RUNTIME_DIR set to RUNTIME-DIR: DISPLAY itself when it
+is an absolute path, else DISPLAY under RUNTIME-DIR, \"wayland-0\"
+standing in for a NIL or empty DISPLAY. NIL for a relative name when
+RUNTIME-DIR is NIL or empty: libwayland then connects to nothing."
+  (let ((name (if (plusp (length display)) display "wayland-0")))
+    (cond ((char= (char name 0) #\/) name)
+          ((plusp (length runtime-dir))
+           (format nil "~A/~A" (string-right-trim "/" runtime-dir) name))
+          (t nil))))
+
+(defun environ-value (environ name)
+  "The value of NAME in ENVIRON, a list of NAME=VALUE strings, or NIL."
+  (let* ((prefix (concatenate 'string name "="))
+         (entry (find-if (lambda (e) (eql 0 (search prefix e))) environ)))
+    (and entry (subseq entry (length prefix)))))
 
 (defun bar-process-ours-p (pid)
   "Whether the run-bar process PID belongs to THIS rhizome's Wayland
-display: true when the display name of PID's WAYLAND_DISPLAY equals
-that of this process's (see wayland-display-name). A nested instance
-(the dual-output harness) thereby leaves the live session's bar, whose
-cmdline is identical, alone. NIL when PID's environment cannot be
-read."
+display: true when PID's WAYLAND_DISPLAY and XDG_RUNTIME_DIR name the
+same socket as this process's (see wayland-socket-path). A nested
+instance (the dual-output harness) thereby leaves the live session's
+bar, whose cmdline is identical, alone, even when both display names
+are wayland-0. NIL when PID's environment cannot be read, or when
+either socket path cannot be resolved."
   (let ((environ (bar-process-environ pid)))
     (and environ
-         (let ((entry (find-if (lambda (e)
-                                 (eql 0 (search "WAYLAND_DISPLAY=" e)))
-                               environ)))
-           (string= (wayland-display-name (uiop:getenv "WAYLAND_DISPLAY"))
-                    (wayland-display-name
-                     (and entry
-                          (subseq entry (length "WAYLAND_DISPLAY="))))))
+         (let ((ours (wayland-socket-path (uiop:getenv "WAYLAND_DISPLAY")
+                                          (uiop:getenv "XDG_RUNTIME_DIR")))
+               (theirs (wayland-socket-path
+                        (environ-value environ "WAYLAND_DISPLAY")
+                        (environ-value environ "XDG_RUNTIME_DIR"))))
+           (and ours theirs (string= ours theirs)))
          t)))
 
 (defun run-bar-pids ()
