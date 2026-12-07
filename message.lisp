@@ -239,9 +239,10 @@ height allows (see MESSAGE-MAX-LINES)."
                            (message-configure-handler
                              state layer-surface serial width height)))
                         (:closed
-                         ;; Often its output went away. The message
-                         ;; stays the visible one, so MESSAGE-DRAIN opens
-                         ;; it again once the current output changes.
+                         ;; The compositor closed the window, often
+                         ;; because its output went away. The message
+                         ;; is kept, and MESSAGE-DRAIN opens it again
+                         ;; once the current output or its size changes.
                          (bar-destroy-shm state)
                          (setf (gethash :closed state) t))))
                     (wl:wl-proxy-hooks layer-surface))
@@ -339,8 +340,7 @@ its size differs from the one it was on. The message serial is
 unchanged: the message on screen is the same one. An error is logged
 and hides the message."
   (let ((state *message-state*))
-    (when (and (hash-table-p state)
-               *compositor* *shm* *layer-shell*)
+    (when (and state *compositor* *shm* *layer-shell*)
       (handler-case
           (let ((output (current-output)))
             (unless (and (eq (layer-surface-output output)

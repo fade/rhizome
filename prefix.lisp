@@ -645,7 +645,8 @@ than ROOM takes a line of its own."
   "Display text listing MAP's bindings titled with the chain so far
 (TITLE), as many entries to a line as fit ROOM pixels, by default the
 text area of the message window on the current output. A line breaks
-only between entries; an entry wider than ROOM takes a line of its own."
+only between entries; an entry wider than ROOM takes a line of its own,
+and the message window wraps it."
   (format nil "~A:~%~{~A~^~%~}"
           title (which-key-rows (which-key-entries map) room)))
 

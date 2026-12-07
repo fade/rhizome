@@ -179,7 +179,8 @@
               (- (shm-test-live-fds) base) 1)
           (fire :closed)
           (ok "closed message: no shm fd left" (- (shm-test-live-fds) base) 0)
-          ;; The message stays current so it can open again elsewhere
+          ;; The message is kept, and opens again when the current
+          ;; output or its size changes
           (ok "closed message: the window is marked closed"
               (and *message-state* (gethash :closed *message-state*) t)
               t)

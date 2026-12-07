@@ -3,10 +3,13 @@
 ;;; ask for their layer surface on the wl_output of the current output,
 ;;; and on no output (river places them) when there is no current output
 ;;; or it has no bound wl_output. A message showing on another output
-;;; moves to the current output when that changes, a live message whose
-;;; window the compositor closes opens again there, and the message
-;;; window fits a narrow or short output with every line inside it. The
-;;; which-key help never splits an entry between lines.
+;;; moves to the current output when that changes, and resizes when a
+;;; mode change resizes its own output. A live message whose window the
+;;; compositor closes opens again there, and an error while a message
+;;; moves hides it. The message window fits a narrow or short output
+;;; with every line inside it. The which-key help keeps each entry
+;;; narrower than the window on one line, after a move too; only an
+;;; entry wider than the window wraps.
 ;;;
 ;;; Stubbed: the Wayland requests, text drawing and the window clear,
 ;;; and the manage and focus requests. The compositor, wl_shm, and layer
@@ -388,7 +391,7 @@ area appears whole within one of LINES."
                           width)
                   (and size (fits-window-p lines (first size)))
                   t)
-              (ok (format nil "the which-key help on a ~D-pixel output never splits an entry"
+              (ok (format nil "the which-key help on a ~D-pixel output keeps each entry that fits on one line"
                           width)
                   (and size (listp lines) (entries-whole-p entries lines (first size)))
                   t)
