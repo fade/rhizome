@@ -350,7 +350,7 @@
             (ok "a window mapped during a key sequence is focused in the window manager"
                 (proxy-of (seat-focused-window seat))
                 :lc)
-            (ok "a window mapped during a key sequence gets no focus from river while it is open"
+            (ok "a window mapped during a key sequence gets no focus from river while the key sequence is open"
                 (focus-sent)
                 nil)
             (close-sequence)
@@ -365,7 +365,7 @@
               (open-sequence)
               (with-output-to-string (*standard-output*)
                 (handle-window-event a :closed))
-              (ok "closing the focused window during a key sequence sends no window focus while it is open"
+              (ok "closing the focused window during a key sequence sends no window focus while the key sequence is open"
                   (focus-sent)
                   nil)
               (close-sequence)
@@ -383,7 +383,7 @@
               (ok "an IPC focus command during a key sequence moves focus in the window manager"
                   (proxy-of (seat-focused-window seat))
                   :lb)
-              (ok "an IPC focus command during a key sequence sends no window focus while it is open"
+              (ok "an IPC focus command during a key sequence sends no window focus while the key sequence is open"
                   (focus-sent)
                   nil)
               (close-sequence)

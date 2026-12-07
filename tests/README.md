@@ -63,10 +63,10 @@ stubbed river requests. Run with:
   nothing; a missing or closed window gets nothing. Leaving a key
   sequence and opening the next in one step leaves no window focus
   queued, a queued focus clear is kept, and closing the last sequence
-  gives the window its focus back. A window mapped, a focused window
-  closed, or an IPC focus command while a sequence is open sends river
-  no window focus until the sequence closes, and then the window the
-  window manager focused in the meantime gets it.
+  gives the window its focus back. While a sequence is open, a window
+  mapping, the focused window closing, or an IPC focus command sends
+  river no window focus; when it closes, the window the window manager
+  focused in the meantime gets it.
 - `popup-output.lisp` - which output the keyboard popups open on, and
   how the message window fits it:
   - the prefix capture, the message window, the prompt, and the eval

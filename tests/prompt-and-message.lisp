@@ -84,8 +84,8 @@
     (message-drain)
     (ok "expired message hides" *message-state* nil)
 
-    ;; Fresh message does not hide, and with no output to move to it
-    ;; keeps its window: the drain runs the follow path with the
+    ;; Fresh message does not hide, and it keeps its window when there
+    ;; is no output to move to: the drain runs the follow path with the
     ;; Wayland globals bound
     (let ((state (make-hash-table))
           (created 0)

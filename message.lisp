@@ -337,8 +337,8 @@ is on another output, and resize it when the size of its output has
 changed, keeping its level and expiry; the text is MESSAGE-TEXT-FOR's.
 A window the compositor closed opens again once the current output or
 its size differs from the one it was on. The message serial is
-unchanged: the message on screen is the same one. An error is logged
-and hides the message."
+unchanged: the message on screen is the same one. On an error, log it
+and hide the message."
   (let ((state *message-state*))
     (when (and state *compositor* *shm* *layer-shell*)
       (handler-case
