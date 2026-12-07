@@ -2175,26 +2175,25 @@ the same fallback as ipc-socket-path."
 (defun record-bar-build (&optional (pid (cffi:foreign-funcall "getpid" :int)))
   "Write *rhizome-build* to the bar build file of PID, this process by
 default (see bar-build-path), mode 0600, through a temporary file
-renamed over it. Return the path, or NIL when there is no path or the
-write fails; a failure is logged."
+renamed over it. Return the path, or NIL when the write fails; a
+failure is logged."
   (let ((path (bar-build-path pid)))
-    (when path
-      (handler-case
-          (let ((tmp (concatenate 'string path ".tmp")))
-            (with-open-file (s (uiop:parse-native-namestring tmp)
-                               :direction :output
-                               :if-exists :supersede
-                               :external-format :utf-8)
-              (cffi:foreign-funcall "chmod" :string tmp
-                                            :unsigned-int #o600 :int)
-              (write-string *rhizome-build* s))
-            (unless (zerop (cffi:foreign-funcall "rename" :string tmp
-                                                          :string path :int))
-              (error "cannot rename ~A to ~A" tmp path))
-            path)
-        (error (e)
-          (format t "~&; Rhizome: bar build file not written: ~A~%" e)
-          nil)))))
+    (handler-case
+        (let ((tmp (concatenate 'string path ".tmp")))
+          (with-open-file (s (uiop:parse-native-namestring tmp)
+                             :direction :output
+                             :if-exists :supersede
+                             :external-format :utf-8)
+            (cffi:foreign-funcall "chmod" :string tmp
+                                          :unsigned-int #o600 :int)
+            (write-string *rhizome-build* s))
+          (unless (zerop (cffi:foreign-funcall "rename" :string tmp
+                                                        :string path :int))
+            (error "cannot rename ~A to ~A" tmp path))
+          path)
+      (error (e)
+        (format t "~&; Rhizome: bar build file not written: ~A~%" e)
+        nil))))
 
 (defun forget-bar-build (&optional (pid (cffi:foreign-funcall "getpid" :int)))
   "Delete the bar build file of PID, this process by default, if there
@@ -2299,7 +2298,7 @@ so a successor adopts the bar while it still loads."
       ;; bar-process-ours-p): a bar on another display, or
       ;; one whose environment cannot be read, is left running
       (dolist (pid pids)
-        (format t "~&; Rhizome: bar ~A ~:[has no build file~;~
+        (format t "~&; Rhizome: bar ~A ~:[has no readable build~;~
                    has another build~], replacing it~%"
                 pid (bar-process-build pid))
         (stop-bar-pid pid)))

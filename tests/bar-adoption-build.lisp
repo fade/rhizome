@@ -6,12 +6,13 @@
 ;;; still loading. When no surviving bar of this display has the WM's
 ;;; build, each one is stopped by pid, with one log line naming it and
 ;;; saying whether it has another build or none, and a fresh bar is
-;;; launched. A bar belongs to this display when both resolve to one
-;;; socket path: an absolute WAYLAND_DISPLAY as given, a relative one
-;;; (unset or empty counting as wayland-0) under that process's own
-;;; XDG_RUNTIME_DIR. It never belongs when its environment cannot be
-;;; read; an environment holding non-UTF-8 bytes is still read. A bar
-;;; of another display is never touched, and no bar is stopped by name.
+;;; launched. A bar belongs to this display when the bar's environment
+;;; and the WM's resolve to one socket path: an absolute
+;;; WAYLAND_DISPLAY as given, a relative one (unset or empty counting as
+;;; wayland-0) under that process's own XDG_RUNTIME_DIR. It never
+;;; belongs when its environment cannot be read; an environment holding
+;;; non-UTF-8 bytes is still read. A bar of another display is never
+;;; touched, and no bar is stopped by name.
 ;;; stop-bar stops the adopted bar by its pid, and each bar stopped by
 ;;; pid loses its build file. The build identity covers every source
 ;;; component and changes with file contents.
@@ -368,7 +369,7 @@ the pid in *stub-launch-pid*."
                      (length *stub-launches*) 1)
                  (ok "replacing a bar with no build logs that it has none"
                      (list (mentions-p
-                            log "bar 503 has no build file, replacing it")
+                            log "bar 503 has no readable build, replacing it")
                            (mentions-p log "another build"))
                      '(t nil)))
 
