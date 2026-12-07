@@ -1842,8 +1842,8 @@ bar body sits (:bar :margin) px from the output's top, left, and right
 edges. The surface is the body padded by bar-glow-pad on every side,
 with the margins and exclusive zone of bar-surface-geometry; unpadded,
 those are the margin and twice the margin plus the height. The
-compositor's configure event maps it. Per output: its own state hash (surface, shm
-buffer, hitboxes), registered in *bar-output-states* and
+compositor's configure event maps it. Per output: its own state hash
+(surface, shm buffer, hitboxes), registered in *bar-output-states* and
 *bar-surface-states*."
   (let* ((ostate (make-hash-table))
          (surface (wl:wl-compositor.create-surface
