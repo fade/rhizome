@@ -30,6 +30,24 @@
   (format nil "~~ : zsh ~C Konsole" (code-char #x2014))
   "Recorded Konsole title of a second window.")
 
+(defclass scripted-socket ()
+  ((messages :initarg :messages :accessor scripted-messages)
+   (gone :initarg :gone :initform nil :reader scripted-gone))
+  (:documentation "Socket stub for dispatch-events. MESSAGES lists
+(sender-id opcode) pairs, each read with an empty body. Once they are
+read, listening signals when GONE is true, as on a socket read error,
+and returns NIL otherwise."))
+
+(defmethod xyz.shunter.wayflan.wire::%call-with-message
+    ((socket scripted-socket) function)
+  (destructuring-bind (id opcode) (pop (scripted-messages socket))
+    (funcall function id opcode (cffi:null-pointer) 0)))
+
+(defmethod xyz.shunter.wayflan.wire::listen-socket ((socket scripted-socket))
+  (cond ((scripted-messages socket) t)
+        ((scripted-gone socket) (error "compositor socket read error"))
+        (t nil)))
+
 (let ((pass 0) (fail 0) (river '()))
   (flet ((ok (name actual expected)
            (if (equal actual expected)
@@ -377,7 +395,73 @@
                   (has text "event=focus-none")
                   (has text "id=40")
                   (has text "handler failed"))
-            '(t t t t))))
+            '(t t t t)))
+
+      ;; An event sent to a destroyed proxy takes wayflan's drop path,
+      ;; never dispatch-message, and is counted. A wayflan without the
+      ;; drop path passes it to dispatch-message.
+      (let* ((socket (make-instance 'scripted-socket
+                                    :messages (list (list 21 0))))
+             (display (make-instance 'wl:wl-display :socket socket :version 1))
+             (proxy (make-instance 'rwm:river-window-v1 :version 1))
+             (drop (let ((symbol (find-symbol "%DROP-EVENT"
+                                              '#:xyz.shunter.wayflan.client)))
+                     (and symbol (fboundp symbol) symbol)))
+             (real-drop (and drop (fdefinition drop)))
+             (real-dispatch (fdefinition 'dispatch-message))
+             (drops '())
+             (dispatched 0)
+             (result nil))
+        (setf (wl::%wl-proxy-display proxy) display)
+        (wl::%set-proxy display 21 proxy)
+        (wl::%destroy-proxy proxy)
+        (unwind-protect
+             (progn
+               (when drop
+                 (setf (fdefinition drop)
+                       (lambda (sender opcode buffer)
+                         (push (list (wl::%wl-proxy-id sender) opcode) drops)
+                         (funcall real-drop sender opcode buffer))))
+               (setf (fdefinition 'dispatch-message)
+                     (lambda (&rest args)
+                       (incf dispatched)
+                       (apply real-dispatch args)))
+               (setf result
+                     (handler-case (dispatch-events display)
+                       (error (e) (princ-to-string e)))))
+          (when drop
+            (setf (fdefinition drop) real-drop))
+          (setf (fdefinition 'dispatch-message) real-dispatch))
+        (if drop
+            (ok "an event to a destroyed proxy is dropped and counted"
+                (list result drops dispatched)
+                '(1 ((21 0)) 0))
+            (ok "with no drop path, a destroyed proxy's event goes to dispatch-message"
+                (list drops dispatched)
+                '(nil 1))))
+
+      ;; An error between messages, after one is handled, names no
+      ;; event: the handled message's context is cleared
+      (let* ((socket (make-instance 'scripted-socket
+                                    :messages (list (list 40 2))
+                                    :gone t))
+             (display (make-instance 'wl:wl-display :socket socket :version 1))
+             (proxy (make-instance 'rwm:river-layer-shell-seat-v1 :version 1))
+             (text (progn
+                     (wl::%set-proxy display 40 proxy)
+                     (push (lambda (&rest args)
+                             (declare (ignore args))
+                             nil)
+                           (wl:wl-proxy-hooks proxy))
+                     (with-output-to-string (*standard-output*)
+                       (handler-case (dispatch-events display)
+                         (error (e)
+                           (report-dispatch-error e)))))))
+        (ok "an error between messages reports no stale context"
+            (list (has text "compositor socket read error")
+                  (has text "step=")
+                  (has text "event=focus-none"))
+            '(t nil nil))))
 
     (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
     (unless (zerop fail) (uiop:quit 1))))
