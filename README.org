@@ -918,6 +918,9 @@ for a docked laptop can therefore name the monitor (="DELL U2412M"=)
 rather than the port it is plugged into. Relative placement uses each
 output's current mode, or the =:mode= given, divided by its scale, and
 aligns top edges for left and right, left edges for above and below.
+A scale is rounded down to a multiple of 1/256, the precision the
+compositor applies, so =1.2= is used as 307/256. A scale below 1/256,
+or a position other than two integers, is logged and ignored.
 Positions are then shifted so the smallest x and y are 0. An output
 placed against one the layout does not name is placed against that
 output's current position and is not shifted.

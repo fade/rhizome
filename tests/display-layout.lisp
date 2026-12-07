@@ -368,6 +368,33 @@
              (remove "HDMI-A-1" (positions) :key #'first :test #'string=))
            '(("DVI-D-1" 1706 0) ("eDP-1" 0 0)))
 
+      ;; A scale is compared and placed at the 24.8 fixed point value
+      ;; river applies: 1.2 becomes 307/256
+      (reset '(("DVI-D-1" :position (0 0) :scale 1.2)
+               ("HDMI-A-1" :right-of "DVI-D-1")))
+      (let ((dvi (mode 1920 1200 60))
+            (hdmi (mode 1920 1080 60)))
+        (head "DVI-D-1" "Dell Inc. DELL U2412M 0FFXD" (list dvi) dvi 0 0
+              :scale 307/256)
+        (head "HDMI-A-1" "Samsung Electric Company SyncMaster"
+              (list hdmi) hdmi 1601 0))
+      (try "a :scale of 1.2 holds against river's 307/256"
+           (lambda () (list (quietly #'display-apply-layout) (sent-p)))
+           '(:unchanged nil))
+
+      (reset '(("DVI-D-1" :primary t :scale 1.2)
+               ("HDMI-A-1" :right-of "DVI-D-1")))
+      (ghost)
+      (try "a :scale of 1.2 is sent as 307/256 and places a neighbour at 1601"
+           (lambda ()
+             (quietly #'display-apply-layout)
+             (list (positions)
+                   (find "DVI-D-1" (remove :scale requests :key #'first
+                                           :test-not #'eq)
+                         :key #'second :test #'string=)))
+           '((("DVI-D-1" 0 0) ("HDMI-A-1" 1601 0))
+             (:scale "DVI-D-1" 307/256)))
+
       (reset '(("HDMI-A-1" :position (0 0) :mode "800x600")))
       (ghost)
       (try "an unknown mode keeps the current mode"

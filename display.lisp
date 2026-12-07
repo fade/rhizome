@@ -345,12 +345,15 @@ a later spec names exactly."
     assigned))
 
 (defun display-layout-scale (value)
-  "VALUE as a scale to send, or NIL when river cannot take it: VALUE
-must be a real number from 1/256 to the largest wl_fixed value. A zero
-or negative scale is a protocol error that ends the connection."
+  "VALUE rounded down to 24.8 fixed point, the scale river applies and
+reports back, or NIL when river cannot take it: VALUE must be a real
+number that rounds to a value from 1/256 to the largest wl_fixed
+value. A zero or negative scale is a protocol error that ends the
+connection."
   (and (realp value)
-       (<= 1/256 value #x7fffffff/256)
-       value))
+       (let ((scale (/ (floor (* (rational value) 256)) 256)))
+         (and (<= 1/256 scale #x7fffffff/256)
+              scale))))
 
 (defun display-layout-position-p (value)
   "Whether VALUE is a position to send: a list of two (SIGNED-BYTE 32)
