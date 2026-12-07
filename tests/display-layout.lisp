@@ -621,6 +621,27 @@
                (sent-p))
              t))
 
+      ;; A dock that announces its heads one done at a time: each
+      ;; cancelled layout met a new head, so no retry counts toward the
+      ;; limit and the last head is laid out
+      (reset '(("DP-2" :primary t) ("DP-3" :right-of "DP-2")
+               ("DP-4" :right-of "DP-3") ("DP-5" :right-of "DP-4")))
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-2" "Dell Inc. DELL P2419H 1A" (list dp) dp 5000 0)
+        (quietly (lambda () (display-manager-event :done 8)))
+        (loop for name in '("DP-3" "DP-4" "DP-5")
+              for serial from 9
+              for x from 10000 by 1920
+              do (head name "Dell Inc. DELL P2419H 2B" (list dp) dp x 0)
+                 (quietly (lambda () (display-manager-event :done serial)))
+                 (setf requests '())
+                 (quietly (lambda () (fire :cancelled)))))
+      (try "a dock adding heads one at a time gets its last head laid out"
+           (lambda ()
+             (list (find :create requests :key #'first) (positions)))
+           '((:create 11)
+             (("DP-2" 0 0) ("DP-3" 1920 0) ("DP-4" 3840 0) ("DP-5" 5760 0))))
+
       ;; The manager's done event
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
       (ghost)

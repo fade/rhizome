@@ -659,6 +659,9 @@ Sends an automatic retry against the current serial when
 newer done has arrived since SERIAL, unless:
   - the current layout and head set are the ones that failed, or
   - *DISPLAY-LAYOUT-RETRY-LIMIT* retries were sent in a row.
+Retries count from zero again when the head set differs from the one
+the answered layout was sent for. A refusal for the retry limit leaves
+*DISPLAY-HEAD-SET* unchanged, so the next done lays out the new heads.
 Either refusal logs one line. Errors in the retry are logged."
   (format t (ecase outcome
               (:succeeded "~&; Rhizome: display layout applied: ~A~%")
@@ -674,20 +677,26 @@ Either refusal logs one line. Errors in the retry are logged."
   (when (or *display-layout-retry*
             (and (eq outcome :cancelled)
                  (not (eql serial *display-serial*))))
-    (setf *display-layout-retry* nil
-          *display-head-set* (display-head-set))
-    (cond ((equal (cons *display-head-set* (config-getf '(:displays) :layout))
-                  *display-layout-failed*)
-           (format t "~&; Rhizome: display layout not retried: rejected for these heads~%"))
-          ((>= *display-layout-retries* *display-layout-retry-limit*)
-           (format t "~&; Rhizome: display layout not retried: ~D retries in a row~%"
-                   *display-layout-retries*))
-          (t
-           (incf *display-layout-retries*)
-           (let ((*display-layout-retrying* t))
-             (handler-case (display-apply-layout)
-               (error (e)
-                 (format t "~&; Rhizome: display layout failed: ~A~%" e))))))))
+    (let ((heads (display-head-set)))
+      (setf *display-layout-retry* nil)
+      ;; A changed head set is a real hotplug; the limit is for a
+      ;; compositor that cancels the same configuration forever
+      (unless (equal heads (car *display-layout-sent*))
+        (setf *display-layout-retries* 0))
+      (cond ((equal (cons heads (config-getf '(:displays) :layout))
+                    *display-layout-failed*)
+             (setf *display-head-set* heads)
+             (format t "~&; Rhizome: display layout not retried: rejected for these heads~%"))
+            ((>= *display-layout-retries* *display-layout-retry-limit*)
+             (format t "~&; Rhizome: display layout not retried: ~D retries in a row~%"
+                     *display-layout-retries*))
+            (t
+             (setf *display-head-set* heads)
+             (incf *display-layout-retries*)
+             (let ((*display-layout-retrying* t))
+               (handler-case (display-apply-layout)
+                 (error (e)
+                   (format t "~&; Rhizome: display layout failed: ~A~%" e)))))))))
 
 (defun display-layout-absent-keys (specs states)
   "The keys SPECS names, as a head or as a relation target, that match
