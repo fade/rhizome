@@ -57,9 +57,28 @@ stubbed river requests. Run with:
   a missing or closed window gets nothing.
 - `layer-focus.lisp` - layer shell focus events delivered as wayflan
   reads them: focus_none gives each seat's focused window the keyboard
-  back in the next manage pass without changing focus state;
-  focus_exclusive and focus_non_exclusive are logged and queue nothing;
-  a missing or closed window gets nothing.
+  back in the next manage pass without changing focus state, except
+  while the prefix capture is open, when it is logged and queues
+  nothing; focus_exclusive and focus_non_exclusive are logged and queue
+  nothing; a missing or closed window gets nothing. Leaving a key
+  sequence and opening the next in one step leaves no window focus
+  queued, a queued focus clear is kept, and closing the last sequence
+  gives the window its focus back.
+- `popup-output.lisp` - the prefix capture, the message window, the
+  prompt, and the eval prompt open on the current output's wl_output,
+  and on none (river places them) with no current output or one with
+  no bound wl_output; a message showing on another output moves to the
+  current output, keeping its text and time on screen, and draining
+  again opens no further window; a live message whose window the
+  compositor closes opens again on the current output; the message
+  window fits a narrow output, keeps a margin at each side of a tiny
+  one, and resizes when it moves to a narrower one; a line wider than
+  the window wraps so every line drawn fits inside it; on a short
+  output the text is cut and a marker takes the last line; the
+  which-key help for the default keymap fits the window on a wide and
+  a narrow output without splitting an entry between lines. A
+  wl_output whose registry global goes away is released and no
+  longer bound, so no popup names it.
 - `focus-log.lisp` - the [focus] log. Each line carries a UTC stamp
   with milliseconds. One line is written per focus change (from, to,
   cause), per focus_window or clear_focus sent, and per dropped

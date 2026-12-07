@@ -645,30 +645,6 @@ on each side and the extra width of the level's border (see
 MESSAGE-INSET)."
   (- *message-width* 16 (* 2 (message-inset level))))
 
-(defun notification-wrap-line (line width)
-  "LINE as a list of lines no wider than WIDTH pixels in the configured
-font. A line breaks at the last space that fits; a word wider than
-WIDTH breaks at the last character that fits. Spaces at a break are
-dropped. An empty LINE is one empty line."
-  (let ((pieces nil))
-    (loop
-      (when (<= (font-text-width line) width)
-        (push line pieces)
-        (return))
-      (let* ((fit (max 1 (loop with used = 0
-                               for i from 0 below (length line)
-                               do (incf used (font-text-width
-                                               (string (char line i))))
-                               when (> used width) return i
-                               finally (return (length line)))))
-             (space (position #\Space line :end fit :from-end t))
-             (cut (if (and space (plusp space)) space fit)))
-        (push (string-right-trim " " (subseq line 0 cut)) pieces)
-        (setf line (string-left-trim " " (subseq line cut)))
-        (when (zerop (length line))
-          (return))))
-    (nreverse pieces)))
-
 (defun notification-display-text (request)
   "The message window text for REQUEST: \"APP: SUMMARY\" (just the
 summary without an app name), then one line per body line, each
@@ -686,7 +662,7 @@ wrapped to NOTIFICATION-TEXT-WIDTH at the request's level."
            (width (notification-text-width
                     (notification-level (getf request :urgency 1)))))
       (format nil "~{~A~^~%~}"
-              (mapcan (lambda (line) (notification-wrap-line line width))
+              (mapcan (lambda (line) (message-wrap-line line width))
                       lines)))))
 
 (defun notification-wm-connection ()

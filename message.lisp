@@ -25,11 +25,97 @@ that stays until it is hidden or replaced.")
 4px gap (was a fixed 20 for the 8x16 bitmap font)."
   (+ 4 (font-line-height)))
 
-(defun message-height-for (text &optional (inset 0))
+(defparameter *message-output-margin* 16
+  "Pixels kept clear between the message window and each side of its
+output.")
+
+(defvar *message-surface-width* nil
+  "Width in pixels of the visible message window, or NIL before one
+shows.")
+
+(defparameter *message-top-margin* 60
+  "Pixels of layer surface margin above the message window.")
+
+(defparameter *message-cut-marker* "..."
+  "The last line of a message window too short for its text.")
+
+(defun message-width-for (output)
+  "Width in pixels of the message window on OUTPUT: *MESSAGE-WIDTH*,
+capped to OUTPUT's width less *MESSAGE-OUTPUT-MARGIN* on each side and
+never below 1. OUTPUT NIL, or one with no width yet, gives
+*MESSAGE-WIDTH*."
+  (let ((room (and output
+                   (plusp (output-width output))
+                   (- (output-width output) (* 2 *message-output-margin*)))))
+    (if room
+        (max 1 (min *message-width* room))
+        *message-width*)))
+
+(defun message-max-lines (output &optional (inset 0))
+  "The most text lines the message window shows on OUTPUT when its
+border adds INSET pixels above and below: as many as fit in OUTPUT's
+height less *MESSAGE-TOP-MARGIN* and *MESSAGE-OUTPUT-MARGIN* above and
+below, and at least one. NIL when OUTPUT is NIL or has no height yet."
+  (and output
+       (plusp (output-height output))
+       (max 1 (floor (- (output-height output)
+                        *message-top-margin*
+                        (* 2 *message-output-margin*)
+                        4
+                        (* 2 inset))
+                     (message-line-height)))))
+
+(defun message-lines-fitting (height &optional (inset 0))
+  "How many text lines a message window HEIGHT pixels tall holds when
+its border adds INSET pixels above and below; at least one."
+  (max 1 (floor (- height 4 (* 2 inset)) (message-line-height))))
+
+(defun message-wrap-line (line width)
+  "LINE as a list of lines no wider than WIDTH pixels in the configured
+font. A line breaks at the last space that fits; a word wider than
+WIDTH breaks at the last character that fits. Spaces at a break are
+dropped. An empty LINE is one empty line."
+  (let ((pieces nil))
+    (loop
+      (when (<= (font-text-width line) width)
+        (push line pieces)
+        (return))
+      (let* ((fit (max 1 (loop with used = 0
+                               for i from 0 below (length line)
+                               do (incf used (font-text-width
+                                               (string (char line i))))
+                               when (> used width) return i
+                               finally (return (length line)))))
+             (space (position #\Space line :end fit :from-end t))
+             (cut (if (and space (plusp space)) space fit)))
+        (push (string-right-trim " " (subseq line 0 cut)) pieces)
+        (setf line (string-left-trim " " (subseq line cut)))
+        (when (zerop (length line))
+          (return))))
+    (nreverse pieces)))
+
+(defun message-display-lines (text width &optional (inset 0) max-lines)
+  "TEXT's lines as drawn in a message window WIDTH pixels wide whose
+border adds INSET pixels on each side: each line of TEXT, wrapped where
+it is wider than the window's text area. With MAX-LINES, text beyond
+that many lines is cut and *MESSAGE-CUT-MARKER* takes the last line."
+  (let* ((room (max 1 (- width 16 (* 2 inset))))
+         (lines (loop for line in (message-lines text)
+                      append (message-wrap-line line room))))
+    (if (and max-lines (> (length lines) max-lines))
+        (append (subseq lines 0 (1- max-lines))
+                (list *message-cut-marker*))
+        lines)))
+
+(defun message-height-for (text &optional (inset 0) width max-lines)
   "Surface height needed to display TEXT (all of its lines), with INSET
-extra pixels above and below for a border wider than the hairline."
+extra pixels above and below for a border wider than the hairline.
+With WIDTH, TEXT is counted as MESSAGE-DISPLAY-LINES wraps it in a
+window WIDTH pixels wide, at most MAX-LINES lines when that is given."
   (+ (* 2 inset)
-     (max 22 (+ 4 (* (length (message-lines text))
+     (max 22 (+ 4 (* (length (if width
+                                 (message-display-lines text width inset max-lines)
+                                 (message-lines text)))
                      (message-line-height))))))
 
 (defvar *message-serial* 0
@@ -71,13 +157,13 @@ message elements and a 1-pixel border."
   (max 0 (1- (getf (message-style level) :border-width))))
 
 (defun show-message (text &optional (seconds 3) color level)
-  "Show TEXT on screen for SECONDS (default 3; NIL keeps it until it is
-hidden or replaced), drawn in COLOR (a
+  "Show TEXT on the current output for SECONDS (default 3; NIL keeps it
+until it is hidden or replaced), drawn in COLOR (a
 \"#rrggbb\" string; NIL for the bar's :accent). LEVEL is a desktop
 notification's urgency level, :low, :normal, or :critical, and selects
 its colours and border width (see MESSAGE-STYLE); NIL draws an
 ordinary message. If a message is already showing, replace it.
-Newlines start new lines."
+Newlines start new lines, and a line wider than the window wraps."
   (incf *message-serial*)
   (setf *last-message* text
         *message-color* color
@@ -85,34 +171,59 @@ Newlines start new lines."
   (unless (and *compositor* *shm* *layer-shell*)
     (format t "~&; Rhizome: ~A~%" text)
     (return-from show-message))
-  (setf *message-expiry* (and seconds (+ (get-universal-time) seconds)))
-  (let ((height (message-height-for text (message-inset level))))
+  (message-show-surface text level (and seconds (+ (get-universal-time) seconds))))
+
+(defun message-show-surface (text level expiry)
+  "Put TEXT at urgency LEVEL in the message window on the current
+output, to hide at universal time EXPIRY (NIL: never). A message
+window on another output, or one the compositor closed, is destroyed
+and a new one opens on the current output. One already there is
+redrawn, or resized when the size differs: the width comes from the
+output, and the height from TEXT and LEVEL, cut to what the output's
+height allows (see MESSAGE-MAX-LINES)."
+  (let* ((output (current-output))
+         (wl-output (layer-surface-output output))
+         (inset (message-inset level))
+         (width (message-width-for output))
+         (height (message-height-for text inset width
+                                     (message-max-lines output inset))))
+    (when (and *message-state*
+               (or (gethash :closed *message-state*)
+                   (not (eq (gethash :wl-output *message-state*) wl-output))))
+      (message-hide))
+    (setf *message-expiry* expiry)
     (if *message-state*
         (if (and (gethash :shm-ptr *message-state*)
-                 (= height *message-height*))
-            (message-render text)
-            ;; Not configured yet, or a different height: keep the one
+                 (= height *message-height*)
+                 (eql width *message-surface-width*))
+            (progn
+              (setf (gethash :text *message-state*) text)
+              (message-render text))
+            ;; Not configured yet, or a different size: keep the one
             ;; surface, drop any buffer and resize; the configure that
             ;; follows creates the buffer at the new size and renders
             ;; :text
             (progn
               (setf *message-height* height
+                    *message-surface-width* width
                     (gethash :text *message-state*) text)
               (bar-destroy-shm *message-state*)
               (rwm:zwlr-layer-surface-v1.set-size
                 (gethash :layer-surface *message-state*)
-                *message-width* height)
+                width height)
               (wl:wl-surface.commit (gethash :surface *message-state*))))
         (let ((state (make-hash-table)))
           (setf *message-state* state
-                *message-height* height)
+                *message-height* height
+                *message-surface-width* width)
           ;; The render helpers expect the global wl_shm in the state hash
-          (setf (gethash :shm state) *shm*)
+          (setf (gethash :shm state) *shm*
+                (gethash :wl-output state) wl-output)
           (let ((surface (wl:wl-compositor.create-surface *compositor*)))
             (setf (gethash :surface state) surface)
             (let ((layer-surface
                     (rwm:zwlr-layer-shell-v1.get-layer-surface
-                      *layer-shell* surface nil :top "rhizome-message")))
+                      *layer-shell* surface wl-output :top "rhizome-message")))
               (setf (gethash :layer-surface state) layer-surface)
               (push (lambda (event-name &rest args)
                       (case event-name
@@ -121,24 +232,28 @@ Newlines start new lines."
                            (message-configure-handler
                              state layer-surface serial width height)))
                         (:closed
+                         ;; Often its output went away. The message
+                         ;; stays the visible one, so MESSAGE-DRAIN opens
+                         ;; it again once the current output changes.
                          (bar-destroy-shm state)
-                         (when (eq *message-state* state)
-                           (setf *message-state* nil)))))
+                         (setf (gethash :closed state) t))))
                     (wl:wl-proxy-hooks layer-surface))
               (rwm:zwlr-layer-surface-v1.set-anchor layer-surface nil)
-              (rwm:zwlr-layer-surface-v1.set-size layer-surface
-                *message-width* height)
+              (rwm:zwlr-layer-surface-v1.set-size layer-surface width height)
               (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity
                 layer-surface :none)
-              (rwm:zwlr-layer-surface-v1.set-margin layer-surface 60 0 0 0)
+              (rwm:zwlr-layer-surface-v1.set-margin
+                layer-surface *message-top-margin* 0 0 0)
               ;; Store the text for the first render (configure will
               ;; create the buffer)
               (setf (gethash :text state) text)
               (wl:wl-surface.commit surface)))))))
 
 (defun message-render (text)
-  "Render TEXT into the message surface, one line per newline, in the
-style MESSAGE-STYLE gives *MESSAGE-LEVEL*."
+  "Render TEXT into the message surface, one line per newline and
+wrapped to the surface width, in the style MESSAGE-STYLE gives
+*MESSAGE-LEVEL*. Text beyond the lines the surface height holds is
+cut, and *MESSAGE-CUT-MARKER* takes the last line."
   (let ((state *message-state*))
     (when state
       (let ((ptr (gethash :shm-ptr state)))
@@ -153,7 +268,9 @@ style MESSAGE-STYLE gives *MESSAGE-LEVEL*."
                                      :border (getf style :border)
                                      :border-width (getf style :border-width)))
             (multiple-value-bind (ar ag ab) (theme-rgb (getf style :text))
-              (loop for line in (message-lines text)
+              (loop for line in (message-display-lines
+                                  text width inset
+                                  (message-lines-fitting height inset))
                     for i from 0
                     do (bar-draw-text ptr width height line
                                       (+ 8 inset)
@@ -167,7 +284,7 @@ style MESSAGE-STYLE gives *MESSAGE-LEVEL*."
 (defun message-configure-handler (state layer-surface serial width height)
   "Acknowledge the layer surface configure and render the pending text."
   (declare (ignore width height))
-  (setf (gethash :width state) *message-width*
+  (setf (gethash :width state) (or *message-surface-width* *message-width*)
         (gethash :height state) *message-height*)
   (rwm:zwlr-layer-surface-v1.ack-configure layer-surface serial)
   (bar-ensure-shm state)
@@ -190,12 +307,29 @@ style MESSAGE-STYLE gives *MESSAGE-LEVEL*."
         (error (e)
           (format t "~&; Rhizome: error hiding message: ~A~%" e))))))
 
+(defun message-follow-current-output ()
+  "Re-open the visible message on the current output when its window
+is on another, with the same text, level, and expiry. A window the
+compositor closed opens again once the current output differs from the
+one it was on. The message serial is unchanged: the message on screen
+is the same one."
+  (let ((state *message-state*))
+    (when (and (hash-table-p state)
+               *compositor* *shm* *layer-shell*)
+      (let ((wl-output (layer-surface-output)))
+        (unless (eq wl-output (gethash :wl-output state))
+          (message-show-surface (gethash :text state (or *last-message* ""))
+                                *message-level*
+                                *message-expiry*))))))
+
 (defun message-drain ()
-  "Hide the message when its expiry passes. Called from the main loop."
-  (when (and *message-state*
-             *message-expiry*
+  "Hide the message when its expiry passes, else move it to the current
+output when it shows on another. Called from the main loop."
+  (when *message-state*
+    (if (and *message-expiry*
              (>= (get-universal-time) *message-expiry*))
-    (message-hide)))
+        (message-hide)
+        (message-follow-current-output))))
 
 (defun message (format-string &rest args)
   "Show a formatted message on screen (like StumpWM's message)."

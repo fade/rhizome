@@ -132,9 +132,29 @@ the surface maps and receives keyboard focus."
   "True when the globals the capture surface needs are bound."
   (and *compositor* *shm* *layer-shell* t))
 
+(defun prefix-capture-open-p ()
+  "True while a key sequence holds an open capture surface."
+  (and *prefix-mode-active* *prefix-state* t))
+
+(defun drop-queued-window-focus ()
+  "Remove the queued focus requests that name a window, keeping queued
+focus clears, and write a [focus] line for each one removed. Returns
+the number removed. A window focus sent before the capture surface
+maps gives that window the keys typed in the sequence; closing the
+capture queues each seat's focused window again."
+  (let ((dropped (remove-if-not #'car *pending-focus-requests*)))
+    (dolist (r dropped)
+      (focus-log "dropped-for-capture"
+                 :seat (focus-log-seat (cdr r))
+                 :to (focus-log-window (car r))))
+    (setf *pending-focus-requests*
+          (remove-if #'car *pending-focus-requests*))
+    (length dropped)))
+
 (defun open-prefix-capture-surface ()
   "Create the invisible keyboard-exclusive layer surface that routes
-keys to the WM's wl_keyboard, and set *prefix-mode-active*."
+keys to the WM's wl_keyboard, set *prefix-mode-active*, and drop the
+queued window focus requests (see DROP-QUEUED-WINDOW-FOCUS)."
   ;; Free any buffer the previous state still holds; a no-op when
   ;; its close already freed it
   (when *prefix-state*
@@ -147,7 +167,8 @@ keys to the WM's wl_keyboard, and set *prefix-mode-active*."
       (setf (gethash :surface state) surface)
       (let ((layer-surface
               (rwm:zwlr-layer-shell-v1.get-layer-surface
-                *layer-shell* surface nil :top "rhizome-prefix")))
+                *layer-shell* surface (layer-surface-output)
+                :top "rhizome-prefix")))
         (setf (gethash :layer-surface state) layer-surface)
         (push (lambda (event-name &rest args)
                 (case event-name
@@ -169,6 +190,8 @@ keys to the WM's wl_keyboard, and set *prefix-mode-active*."
         (rwm:zwlr-layer-surface-v1.set-keyboard-interactivity
           layer-surface :exclusive)
         (setf *prefix-mode-active* t)
+        ;; A sequence just left queued the window's focus again
+        (drop-queued-window-focus)
         (wl:wl-surface.commit surface)))))
 
 (defun merged-keymap (maps)
@@ -591,28 +614,42 @@ window."
   "How long prefix-mode displays stay up (longer in command mode)."
   (if *prefix-command-mode* 60 5))
 
-(defun which-key-text (title map)
+(defun which-key-entries (map)
+  "MAP's bindings as which-key entries, each a key description and the
+binding's documentation, sorted."
+  (sort (loop for k in (keymap-keys map)
+              collect (string-right-trim
+                        " "
+                        (format nil "~A ~A"
+                                (key-description k)
+                                (or (keymap-binding-doc map k) ""))))
+        #'string<))
+
+(defun which-key-rows (entries room)
+  "ENTRIES set out in order on lines no wider than ROOM pixels, three
+spaces apart, each line breaking only between entries. An entry wider
+than ROOM takes a line of its own."
+  (let ((rows nil)
+        (row nil))
+    (dolist (entry entries)
+      (let ((joined (if row (concatenate 'string row "   " entry) entry)))
+        (cond ((or (null row) (<= (font-text-width joined) room))
+               (setf row joined))
+              (t
+               (push row rows)
+               (setf row entry)))))
+    (when row
+      (push row rows))
+    (nreverse rows)))
+
+(defun which-key-text (title map &optional
+                                   (room (- (message-width-for (current-output)) 16)))
   "Display text listing MAP's bindings titled with the chain so far
-(TITLE), four entries per line so it fits the message window."
-  (let* ((entries (sort
-                    (loop for k in (keymap-keys map)
-                          collect (string-right-trim
-                                    " "
-                                    (format nil "~A ~A"
-                                            (key-description k)
-                                            (or (keymap-binding-doc map k)
-                                                ""))))
-                    #'string<))
-         (lines nil) (cur nil) (n 0))
-    (dolist (e entries)
-      (push e cur)
-      (incf n)
-      (when (= n 4)
-        (push (format nil "~{~A~^   ~}" (reverse cur)) lines)
-        (setf cur nil n 0)))
-    (when cur
-      (push (format nil "~{~A~^   ~}" (reverse cur)) lines))
-    (format nil "~A:~%~{~A~^~%~}" title (reverse lines))))
+(TITLE), as many entries to a line as fit ROOM pixels, by default the
+text area of the message window on the current output. A line breaks
+only between entries; an entry wider than ROOM takes a line of its own."
+  (format nil "~A:~%~{~A~^~%~}"
+          title (which-key-rows (which-key-entries map) room)))
 
 ;;; --- Command mode: sticky prefix ---
 
