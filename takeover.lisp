@@ -167,6 +167,12 @@ monitor unplugged mid-swap) are skipped."
           (format t "~&; Rhizome: takeover: output ~A → workspace ~D~%"
                   (car pair) (cdr pair)))))))
 
+(defun on-saved-connector-p (win saved)
+  "True when WIN's output carries the connector name SAVED, case
+ignored as in FIND-OUTPUT-BY-CONNECTOR."
+  (let ((now (window-output-connector-name win)))
+    (and (stringp saved) now (string-equal now saved) t)))
+
 (defun restore-takeover-placement (win)
   "Per-window restore, called from the :identifier handler AFTER
 the remembered placements and config rules (the live session
@@ -221,8 +227,7 @@ while WIN is not yet on that output."
               ;; APPLY-TAKEOVER-TREES requests it for the rest
               (when (and (getf entry :fullscreen)
                          (not (window-fullscreen-p win))
-                         (equal (window-output-connector-name win)
-                                (getf entry :output)))
+                         (on-saved-connector-p win (getf entry :output)))
                 (queue-fullscreen-request win t))
               (request-manage-dirty)
               (let ((now (window-output-connector-name win))
@@ -230,7 +235,8 @@ while WIN is not yet on that output."
                 (format t "~&; Rhizome: takeover: ~A → output ~A~:[~; (pending)~] workspace ~A~%"
                         (window-identifier win)
                         (if (stringp saved) saved now)
-                        (and (stringp saved) (not (equal now saved)))
+                        (and (stringp saved)
+                             (not (on-saved-connector-p win saved)))
                         (getf entry :workspace))))
           (error (e)
             (format t "~&; Rhizome: takeover placement failed: ~A~%" e)))))))

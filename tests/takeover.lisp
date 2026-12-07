@@ -577,6 +577,23 @@
                 '(nil nil)))
           (ignore-errors (delete-file *takeover-state-path*)))
 
+        ;; A saved connector name compares without case, as in every
+        ;; other output lookup
+        (let ((*pending-fullscreen-requests* nil))
+          (fresh-wm)
+          (let* ((dvi (head :fsc-dvi "DVI-D-1" 1920))
+                 (kitty (new-window :fsc-kitty "kitty-id" 3)))
+            (setf (window-output kitty) dvi
+                  *takeover-state*
+                  (list :windows '(("kitty-id" :workspace 1 :number 2
+                                    :output "dvi-d-1" :fullscreen t))))
+            (let ((*standard-output* (make-broadcast-stream)))
+              (restore-takeover-placement kitty))
+            (ok "fullscreen returns at once when the saved connector differs only in case"
+                (list (eq (window-output kitty) dvi)
+                      (window-fullscreen-p kitty))
+                '(t t))))
+
         ;; window-state.sexp: the remembered output comes back too
         (fresh-wm)
         (let* ((*window-state-path* #P"/tmp/rhizome-test-window-state.sexp")
