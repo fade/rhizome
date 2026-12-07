@@ -2160,19 +2160,22 @@ from /proc/PID/environ. NIL when that file cannot be read."
 
 (defun bar-build-path (pid)
   "Native namestring of the file where bar process PID records its
-build: $XDG_RUNTIME_DIR/rhizome-bar-PID.build. NIL when XDG_RUNTIME_DIR
-is unset or empty."
+build: $XDG_RUNTIME_DIR/rhizome-bar-PID.build, or
+/tmp/rhizome-bar-UID-PID.build when XDG_RUNTIME_DIR is unset or empty,
+the same fallback as ipc-socket-path."
   (let ((runtime (uiop:getenv "XDG_RUNTIME_DIR")))
-    (when (plusp (length runtime))
-      (format nil "~A/rhizome-bar-~D.build"
-              (string-right-trim "/" runtime) pid))))
+    (if (plusp (length runtime))
+        (format nil "~A/rhizome-bar-~D.build"
+                (string-right-trim "/" runtime) pid)
+        (format nil "/tmp/rhizome-bar-~D-~D.build"
+                (cffi:foreign-funcall "getuid" :int) pid))))
 
-(defun record-bar-build ()
-  "Write *rhizome-build* to this process's bar build file (see
-bar-build-path), mode 0600, through a temporary file renamed over it.
-Return the path, or NIL when there is no path or the write fails; a
-failure is logged."
-  (let ((path (bar-build-path (cffi:foreign-funcall "getpid" :int))))
+(defun record-bar-build (&optional (pid (cffi:foreign-funcall "getpid" :int)))
+  "Write *rhizome-build* to the bar build file of PID, this process by
+default (see bar-build-path), mode 0600, through a temporary file
+renamed over it. Return the path, or NIL when there is no path or the
+write fails; a failure is logged."
+  (let ((path (bar-build-path pid)))
     (when path
       (handler-case
           (let ((tmp (concatenate 'string path ".tmp")))
@@ -2191,9 +2194,10 @@ failure is logged."
           (format t "~&; Rhizome: bar build file not written: ~A~%" e)
           nil)))))
 
-(defun forget-bar-build ()
-  "Delete this process's bar build file, if there is one."
-  (let ((path (bar-build-path (cffi:foreign-funcall "getpid" :int))))
+(defun forget-bar-build (&optional (pid (cffi:foreign-funcall "getpid" :int)))
+  "Delete the bar build file of PID, this process by default, if there
+is one. No-op when PID is NIL."
+  (let ((path (and pid (bar-build-path pid))))
     (when path
       (handler-case (delete-file (uiop:parse-native-namestring path))
         (file-error () nil)))))
@@ -2252,6 +2256,12 @@ working directory in preference to its installed core."
         "--eval" "(ql:quickload :rhizome)"
         "--eval" "(rhizome:run-bar)"))
 
+(defun launched-bar-pid (process)
+  "The pid of PROCESS, a bar launched with uiop:launch-program, or NIL
+when it has none."
+  (let ((pid (ignore-errors (uiop:process-info-pid process))))
+    (and (integerp pid) pid)))
+
 (defun start-bar ()
   "Start the bar as its own process (no-op if one is running or being
 launched). The WM process only. Only bars of this display (see
@@ -2260,7 +2270,8 @@ by name. A surviving bar whose recorded build equals *rhizome-build*
 is adopted, and any extra bars beside it are stopped. When no
 surviving bar has this build, each one is stopped, with one log line
 naming it, and a fresh bar is launched. An unknown build matches
-nothing."
+nothing. The launched bar's build file is written here under its pid,
+so a successor adopts the bar while it still loads."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from start-bar))
   (when *bar-process-mode*
@@ -2286,8 +2297,9 @@ nothing."
       ;; (see bar-process-ours-p): a bar on another display name, or
       ;; one whose environment cannot be read, is left running
       (dolist (pid pids)
-        (format t "~&; Rhizome: bar ~A has another build or none, replacing it~%"
-                pid)
+        (format t "~&; Rhizome: bar ~A ~:[has no build file~;~
+                   has another build~], replacing it~%"
+                pid (bar-process-build pid))
         (stop-bar-pid pid)))
     (setf *bar-starting* t)
     (unwind-protect
@@ -2295,11 +2307,21 @@ nothing."
            (ensure-directories-exist (bar-log-path))
            (with-open-file (s (bar-log-path) :direction :output
                               :if-exists :supersede))
+           ;; A launched bar that has since died can leave the build
+           ;; file written for it below
+           (when *bar-process*
+             (forget-bar-build (launched-bar-pid *bar-process*)))
            (setf *bar-process*
                  (uiop:launch-program
                    (bar-launch-argv)
                    :output (bar-log-path)
                    :error-output :output))
+           ;; The bar records its own build only once loaded, about
+           ;; 40 s on; until then this record lets a successor WM
+           ;; adopt it rather than replace it
+           (let ((pid (launched-bar-pid *bar-process*)))
+             (when pid
+               (record-bar-build pid)))
            (format t "~&; Rhizome: bar started~%"))
       (setf *bar-starting* nil))))
 
