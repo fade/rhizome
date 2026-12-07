@@ -57,9 +57,13 @@ stubbed river requests. Run with:
   a missing or closed window gets nothing.
 - `layer-focus.lisp` - layer shell focus events delivered as wayflan
   reads them: focus_none gives each seat's focused window the keyboard
-  back in the next manage pass without changing focus state;
-  focus_exclusive and focus_non_exclusive are logged and queue nothing;
-  a missing or closed window gets nothing.
+  back in the next manage pass without changing focus state, except
+  while the prefix capture is open, when it is logged and queues
+  nothing; focus_exclusive and focus_non_exclusive are logged and queue
+  nothing; a missing or closed window gets nothing. Leaving a key
+  sequence and opening the next in one step leaves no window focus
+  queued, a queued focus clear is kept, and closing the last sequence
+  gives the window its focus back.
 - `focus-log.lisp` - the [focus] log. Each line carries a UTC stamp
   with milliseconds. One line is written per focus change (from, to,
   cause), per focus_window or clear_focus sent, and per dropped

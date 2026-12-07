@@ -72,6 +72,7 @@
                      *pending-pointer-warps* nil
                      *pointer-bindings* nil
                      *prefix-state* nil
+                     *prefix-mode-active* nil
                      *expose-active* nil
                      *river-layer-shell* :layer-shell
                      manage-requests 0
@@ -167,6 +168,26 @@
               (remove-if-not (lambda (e) (eq (first e) :focus)) river)
               '((:focus :seat-1 :la)))))
 
+      ;; focus_none while the prefix capture is open
+      (multiple-value-bind (seat ls) (start)
+        (declare (ignore seat))
+        (setf *prefix-mode-active* t
+              *prefix-state* (make-hash-table))
+        (let ((text (deliver ls 2)))
+          (ok "focus_none during the prefix capture queues no window focus"
+              (list (pending) manage-requests)
+              '(nil 0))
+          (ok "focus_none during the prefix capture is still logged"
+              (and (search "[focus]" text)
+                   (search " layer-none " text) t)
+              t))
+        (setf *prefix-mode-active* nil
+              *prefix-state* nil)
+        (deliver ls 2)
+        (ok "focus_none once the prefix capture has closed queues the focused window"
+            (pending)
+            '((:la :seat-1))))
+
       ;; focus_exclusive only logs
       (multiple-value-bind (seat ls) (start)
         (declare (ignore seat))
@@ -229,7 +250,54 @@
           (deliver ls-1 2)
           (ok "focus_none on one seat re-queues every seat's focused window"
               (sort (pending) #'string< :key #'prin1-to-string)
-              '((:la :seat-1) (:lb :seat-2))))))
+              '((:la :seat-1) (:lb :seat-2)))))
+
+      ;; Leaving a key sequence and opening the next in one step
+      (dolist (fn '(rwm:zwlr-layer-surface-v1.set-anchor
+                    rwm:zwlr-layer-surface-v1.set-size
+                    rwm:zwlr-layer-surface-v1.set-keyboard-interactivity
+                    wl:wl-surface.commit))
+        (setf (symbol-function fn)
+              (lambda (&rest args) (declare (ignore args)) nil)))
+      (setf (symbol-function 'wl:wl-compositor.create-surface)
+            (lambda (&rest args) (declare (ignore args)) :lf-surface)
+            (symbol-function 'rwm:zwlr-layer-shell-v1.get-layer-surface)
+            (lambda (&rest args)
+              (declare (ignore args))
+              (make-instance 'wl:wl-proxy)))
+      (let ((*compositor* :lf-compositor)
+            (*shm* :lf-shm)
+            (*layer-shell* :lf-layer-shell))
+        (multiple-value-bind (seat ls) (start)
+          (declare (ignore seat ls))
+          (with-output-to-string (*standard-output*)
+            (enter-prefix-mode)
+            ;; The prefix key again: the sequence ends and a new one opens
+            (enter-prefix-mode))
+          (ok "leaving a key sequence and opening the next queues no window focus"
+              (list (pending) *prefix-mode-active*)
+              '(nil t))
+          (with-output-to-string (*standard-output*)
+            (exit-prefix-mode)
+            (enter-prefix-mode))
+          (ok "an action that opens the next key sequence queues no window focus"
+              (list (pending) *prefix-mode-active*)
+              '(nil t))
+          (with-output-to-string (*standard-output*)
+            (exit-prefix-mode))
+          (ok "closing the last key sequence gives the window its focus back"
+              (pending)
+              '((:la :seat-1))))
+        (multiple-value-bind (seat ls) (start)
+          (declare (ignore ls))
+          (with-output-to-string (*standard-output*)
+            (queue-clear-focus seat)
+            (enter-prefix-mode))
+          (ok "a focus clear queued before a key sequence opens is still sent"
+              (pending)
+              '((nil :seat-1)))
+          (with-output-to-string (*standard-output*)
+            (exit-prefix-mode)))))
 
     (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
     (unless (zerop fail) (uiop:quit 1))))

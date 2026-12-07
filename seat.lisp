@@ -120,7 +120,9 @@ or NIL after pointer_leave."))
 (defun handle-layer-shell-seat-event (event-name &rest args)
   "Handle a river_layer_shell_seat_v1 event. :focus-none queues each
 seat's focused window again for the next manage sequence: river assigns
-the keyboard to no window when a layer surface releases it.
+the keyboard to no window when a layer surface releases it. While the
+prefix capture is open it queues nothing, so no typed key reaches a
+window before river gives the keyboard to the capture.
 :focus-exclusive and :focus-non-exclusive only log: river ignores focus
 requests while an exclusive surface holds the keyboard, and a request in
 the sequence that grants non-exclusive focus keeps it from the surface.
@@ -139,11 +141,12 @@ next focus_window is no repeat."
        (focus-log "layer-non-exclusive" :focused focused))
       (:focus-none
        (focus-log "layer-none" :focused focused)
-       (handler-case
-           (let ((*focus-cause* :reassert))
-             (reassert-seat-focus))
-         (error (e)
-           (format t "~&; Rhizome: layer shell focus none failed: ~A~%" e)))))))
+       (unless (prefix-capture-open-p)
+         (handler-case
+             (let ((*focus-cause* :reassert))
+               (reassert-seat-focus))
+           (error (e)
+             (format t "~&; Rhizome: layer shell focus none failed: ~A~%" e))))))))
 
 (defun register-seat (proxy)
   "Register a new river_seat_v1 proxy and set up event handlers."
