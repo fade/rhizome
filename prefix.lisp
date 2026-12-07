@@ -248,8 +248,7 @@ created."
         (setf *key-sequence-output* nil)))
     (when *prefix-mode-active*
       ;; which-key: show the available follow-up keys
-      (show-message (which-key-text *prefix-label* map)
-                    (prefix-indicator-seconds)))))
+      (show-which-key *prefix-label* map (prefix-indicator-seconds)))))
 
 (defun exit-prefix-mode ()
   "End the prefix chain and destroy the capture surface. Clears all
@@ -367,8 +366,8 @@ within a key sequence. Returns T."
                     *prefix-expiry* (+ (get-universal-time)
                                        (prefix-indicator-seconds)))
               ;; which-key: the available follow-up keys
-              (show-message (which-key-text (prefix-title typed) map)
-                            (prefix-indicator-seconds)))
+              (show-which-key (prefix-title typed) map
+                              (prefix-indicator-seconds)))
              ;; Action: run it, then end the chain, unless command mode
              ;; keeps the sequence armed for the next command
              (entry
@@ -381,8 +380,7 @@ within a key sequence. Returns T."
                          (setf *prefix-current-map* root
                                *prefix-keys* nil
                                *prefix-expiry* (+ (get-universal-time) 60))
-                         (show-message (which-key-text (prefix-title nil) root)
-                                       60)))
+                         (show-which-key (prefix-title nil) root 60)))
                       (t
                        ;; The command still acts on the sequence's
                        ;; output; a sequence it opens keeps its own
@@ -651,6 +649,14 @@ only between entries; an entry wider than ROOM takes a line of its own."
   (format nil "~A:~%~{~A~^~%~}"
           title (which-key-rows (which-key-entries map) room)))
 
+(defun show-which-key (title map seconds)
+  "Show WHICH-KEY-TEXT for TITLE and MAP for SECONDS. A help message
+that moves to an output of another width is set out again for the new
+width (see *MESSAGE-TEXT-BUILDER*)."
+  (show-message (which-key-text title map) seconds)
+  (setf *message-text-builder*
+        (lambda (room) (which-key-text title map room))))
+
 ;;; --- Command mode: sticky prefix ---
 
 (defun enter-sticky-keymap (maps &optional label)
@@ -661,7 +667,7 @@ minute without a key."
   (when *prefix-mode-active*
     (setf *prefix-command-mode* t
           *prefix-expiry* (+ (get-universal-time) 60))
-    (show-message (which-key-text *prefix-label* *prefix-root-map*) 60)))
+    (show-which-key *prefix-label* *prefix-root-map* 60)))
 
 (defun sticky-keymap (maps &optional label)
   "Return a binding that enters MAPS as a sticky key sequence (see

@@ -464,6 +464,33 @@ area appears whole within one of LINES."
               t)))
       (clear-message)
 
+      ;; --- The which-key help moved to a narrower output ---
+
+      (reset-outputs)
+      (let ((wide (make-output :help-wide 47 1920))
+            (narrow (make-output :help-narrow 48 400))
+            (entries (help-entries *prefix-map*)))
+        (setf *wl-output-proxies* '((:wl-wide . 47) (:wl-narrow . 48))
+              *requests* nil
+              *sizes* nil)
+        (select wide)
+        (check (enter-prefix-mode))
+        (select narrow)
+        (check (message-drain))
+        (let* ((size (message-size))
+               (lines (and size (check (draw-message)))))
+          (ok "the which-key help moves to the narrow output that becomes current"
+              (request-output "rhizome-message")
+              :wl-narrow)
+          (ok "the which-key help moved to a narrow output fits its window"
+              (and size (fits-window-p lines (first size)))
+              t)
+          (ok "the which-key help moved to a narrow output keeps each entry that fits on one line"
+              (and size (listp lines) (entries-whole-p entries lines (first size)))
+              t))
+        (check (exit-prefix-mode)))
+      (clear-message)
+
       ;; --- A wl_output global going away ---
 
       (reset-outputs)

@@ -129,6 +129,12 @@ for the bar's :accent.")
   "Urgency level of the visible message: :low, :normal, or :critical
 for a desktop notification, NIL for any other message.")
 
+(defvar *message-text-builder* nil
+  "A function of one argument, the width in pixels of the message
+window's text area, that returns the visible message's text set out
+for that width, or NIL for a message whose text is fixed. SHOW-MESSAGE
+sets it to NIL.")
+
 (defun message-style (level)
   "How the message window draws a message at LEVEL, as a plist:
 :background, :text, and :border name theme elements, and :border-width
@@ -167,7 +173,8 @@ Newlines start new lines, and a line wider than the window wraps."
   (incf *message-serial*)
   (setf *last-message* text
         *message-color* color
-        *message-level* level)
+        *message-level* level
+        *message-text-builder* nil)
   (unless (and *compositor* *shm* *layer-shell*)
     (format t "~&; Rhizome: ~A~%" text)
     (return-from show-message))
@@ -307,19 +314,31 @@ cut, and *MESSAGE-CUT-MARKER* takes the last line."
         (error (e)
           (format t "~&; Rhizome: error hiding message: ~A~%" e))))))
 
+(defun message-text-for (output)
+  "The visible message's text for its window on OUTPUT: the text
+*MESSAGE-TEXT-BUILDER* sets out for that window's text area when it is
+set, else the text shown."
+  (if *message-text-builder*
+      (funcall *message-text-builder*
+               (- (message-width-for output) 16
+                  (* 2 (message-inset *message-level*))))
+      (gethash :text *message-state* (or *last-message* ""))))
+
 (defun message-follow-current-output ()
   "Re-open the visible message on the current output when its window
-is on another, with the same text, level, and expiry. A window the
-compositor closed opens again once the current output differs from the
-one it was on. The message serial is unchanged: the message on screen
-is the same one. An error is logged and hides the message."
+is on another, with the same level and expiry; the text is
+MESSAGE-TEXT-FOR's. A window the compositor closed opens again once
+the current output differs from the one it was on. The message serial
+is unchanged: the message on screen is the same one. An error is
+logged and hides the message."
   (let ((state *message-state*))
     (when (and (hash-table-p state)
                *compositor* *shm* *layer-shell*)
       (handler-case
-          (let ((wl-output (layer-surface-output)))
-            (unless (eq wl-output (gethash :wl-output state))
-              (message-show-surface (gethash :text state (or *last-message* ""))
+          (let ((output (current-output)))
+            (unless (eq (layer-surface-output output)
+                        (gethash :wl-output state))
+              (message-show-surface (message-text-for output)
                                     *message-level*
                                     *message-expiry*)))
         (error (e)
