@@ -296,6 +296,23 @@ options, such as the :user mark, carry through unchanged."
                (translate-tree-numbers (fifth sexp) number-map)
                (nthcdr 5 sexp)))))
 
+(defun settle-takeover-window (win entry)
+  "Put WIN, restored from takeover ENTRY, on its saved output now that
+connector names are known, and fit its saved workspace to the output
+it ends on: the per-screen count there, not the count of the output
+it arrived on. WIN leaves the frame it holds when its workspace
+changes."
+  (let ((saved (getf entry :output))
+        (workspace (getf entry :workspace)))
+    (when saved
+      (restore-window-output win saved))
+    (let ((output (window-output win)))
+      (when (and output (integerp workspace) (<= 1 workspace))
+        (let ((fitted (fit-saved-workspace workspace output)))
+          (unless (eql fitted (window-workspace win))
+            (frame-remove-window win)
+            (assign-window-workspace win fitted)))))))
+
 (defun apply-takeover-trees ()
   "The settled moment: rebuild every workspace's frame tree, request
 fullscreen for each recorded fullscreen window not yet fullscreen, and
@@ -306,7 +323,7 @@ restore focus, then consume the takeover state."
     (let ((number-map (make-hash-table)))
       ;; old-number → new-number, through identifiers. A window whose
       ;; output was not yet registered when it re-registered moves to
-      ;; it now, so its tree below finds it.
+      ;; it now, on its saved workspace, so its tree below finds it.
       (loop for pair in (getf *takeover-state* :windows)
             for id = (car pair)
             for old-number = (getf (cdr pair) :number)
@@ -314,8 +331,8 @@ restore focus, then consume the takeover state."
                                      when (window-identifier w)
                                        collect w)
                              :key #'window-identifier :test #'equal)
-            when (and win (getf (cdr pair) :output))
-              do (restore-window-output win (getf (cdr pair) :output))
+            when win
+              do (settle-takeover-window win (cdr pair))
             when (and win (getf (cdr pair) :fullscreen)
                       (not (window-fullscreen-p win)))
               do (queue-fullscreen-request win t)

@@ -559,6 +559,29 @@
                       (eq (window-output legacy) dvi))
                 '(t nil))))
 
+        ;; A head with more workspaces than the global count: the
+        ;; remembered workspace is fitted to the output the window
+        ;; returns to, not to the output it arrived on
+        (let ((*standard-output* (make-broadcast-stream)))
+          (configure '(:workspaces (:screens (("HDMI-A-1" :count 9))))))
+        (fresh-wm)
+        (let* ((*window-state-path*
+                 #P"/tmp/rhizome-test-window-state-screens.sexp")
+               (*window-state* (make-hash-table :test 'equal))
+               (dvi (head :wss-dvi "DVI-D-1" 1920))
+               (hdmi (head :wss-hdmi "HDMI-A-1" 0))
+               (win (new-window :wss-win "seventh-id" 1)))
+          (setf (gethash "seventh-id" *window-state*)
+                '(:workspace 7 :output "HDMI-A-1")
+                (window-output win) dvi)
+          (let ((*standard-output* (make-broadcast-stream)))
+            (restore-window-state win))
+          (ok "window-state fits the remembered workspace to the output the window returns to"
+              (list (eq (window-output win) hdmi) (window-workspace win))
+              '(t 7)))
+        (let ((*standard-output* (make-broadcast-stream)))
+          (configure '(:workspaces (:screens nil))))
+
         ;; --- boot: restore waits until connector names are known ---
         ;; The successor learns its windows and outputs from river
         ;; before the output manager names any head: in the VM log the
@@ -663,6 +686,38 @@
                   (list (connector a) (connector b)
                         (tree-windows v1 1) (tree-windows v2 1))
                   (list "Virtual-1" "Virtual-2" (list a) (list b))))
+
+            ;; A head with more workspaces than the global count, the
+            ;; head that registers second: a window saved on its
+            ;; workspace 7 returns there, inside its tree
+            (let ((*standard-output* (make-broadcast-stream)))
+              (configure '(:workspaces (:screens (("Virtual-2" :count 9))))))
+            (boot-wm)
+            (setf *takeover-state*
+                  (list :outputs (list (cons "Virtual-1" 1) (cons "Virtual-2" 7))
+                        :windows (list (list "term-a" :workspace 1 :number 1
+                                             :output "Virtual-1")
+                                       (list "term-b" :workspace 7 :number 2
+                                             :output "Virtual-2"))
+                        :trees (list (cons (cons "Virtual-1" 1)
+                                           '(:frame (:rect 0 0 1280 800) 1))
+                                     (cons (cons "Virtual-2" 7)
+                                           '(:frame (:rect 0 0 1024 768) 2)))))
+            (let ((b nil) (v2 nil))
+              (let ((*standard-output* (make-broadcast-stream)))
+                (arrive-output 0 1280 800)
+                (setf v2 (arrive-output 1280 1024 768))
+                (arrive-window "term-a")
+                (setf b (arrive-window "term-b"))
+                (manage-pass)
+                (arrive-heads)
+                (manage-pass))
+              (ok "a window saved past the global count returns to its workspace and tree"
+                  (list (eq (window-output b) v2) (window-workspace b)
+                        (tree-windows v2 7))
+                  (list t 7 (list b))))
+            (let ((*standard-output* (make-broadcast-stream)))
+              (configure '(:workspaces (:screens nil))))
 
             ;; Heads never arrive: the wait is bounded and names the
             ;; connectors it gave up on
