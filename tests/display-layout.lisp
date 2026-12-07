@@ -261,6 +261,40 @@
              #'absent-lines
              '("; Rhizome: display layout: no head matches \"DP-7\"")))
 
+      ;; A spec left out for any other reason is logged, once
+      (flet ((skipped-lines ()
+               (remove-if-not
+                (lambda (line) (search "skipped" line))
+                (uiop:split-string
+                 (with-output-to-string (*standard-output*)
+                   (display-apply-layout))
+                 :separator '(#\Newline)))))
+        (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :left-of "HDMI-A-1")))
+        (ghost)
+        (try "specs whose relations form a cycle are logged"
+             #'skipped-lines
+             '("; Rhizome: display layout: \"HDMI-A-1\" skipped: its relation targets form a cycle"
+               "; Rhizome: display layout: \"DVI-D-1\" skipped: its relation targets form a cycle"))
+        (try "a cycle is logged once"
+             #'skipped-lines
+             '())
+        (reset '(("DP-2" :primary t) ("HDMI-A-1" :right-of "DP-2")
+                 ("DVI-D-1" :right-of "HDMI-A-1")))
+        (ghost)
+        (let ((off (mode 1920 1080 60)))
+          (head "DP-2" "Spare" (list off) nil 0 0 :enabled nil))
+        (try "a disabled head and a disabled relation target are logged"
+             #'skipped-lines
+             '("; Rhizome: display layout: \"DP-2\" skipped: DP-2 is disabled"
+               "; Rhizome: display layout: \"HDMI-A-1\" skipped: its relation target DP-2 is disabled"
+               "; Rhizome: display layout: \"DVI-D-1\" skipped: its relation target \"HDMI-A-1\" is not placed"))
+        (reset '(("U2412M" :primary t) ("Dell" :right-of "HDMI-A-1")
+                 ("HDMI-A-1" :left-of "U2412M")))
+        (ghost)
+        (try "a key whose head another key took is logged"
+             #'skipped-lines
+             '("; Rhizome: display layout: \"Dell\" skipped: DVI-D-1 is already placed by \"U2412M\"")))
+
       ;; A head present but not named
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
       (ghost)

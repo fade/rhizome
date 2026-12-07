@@ -946,8 +946,10 @@ the outputs changed is sent again, and an apply that arrives while an
 earlier layout awaits the compositor's answer is sent after that
 answer. An output the layout names that is absent is skipped, and its
 key is logged once:
-=; Rhizome: display layout: no head matches "HDMI-A-9"=. An output the
-layout does not name keeps its position unless a laid-out output would
+=; Rhizome: display layout: no head matches "HDMI-A-9"=. An entry left
+out for another reason is logged once too: its output or relation
+target is disabled, another entry already placed its output, or its
+relations form a cycle. An output the layout does not name keeps its position unless a laid-out output would
 overlap it. Such an output moves to the right of every other output,
 top-aligned with the laid-out ones, in connector order. An output the
 layout places another against is never moved.

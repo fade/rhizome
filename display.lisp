@@ -416,12 +416,17 @@ follow the placed specs in the result, each at the right of every
 other head and top-aligned with the placed ones, in name order. A
 head a relation places against is never moved. An invalid :scale or
 :position is ignored (see DISPLAY-LAYOUT-CLEAN-OPTIONS). The second
-value lists one log line per problem found."
-  (let* ((states (remove-if-not (lambda (state) (getf state :enabled))
+value lists one log line per problem found: an invalid option, and a
+spec left out because its head is disabled or taken by another
+spec, or because its relation target is disabled, unplaced, or part
+of a cycle."
+  (let* ((all-states states)
+         (states (remove-if-not (lambda (state) (getf state :enabled))
                                 states))
          (notes '())
+         (assigned (display-layout-assign specs states))
          (entries
-           (let ((assigned (display-layout-assign specs states)))
+           (progn
              (loop for spec in specs
                    for state in assigned
                    for key = (and (consp spec) (first spec))
@@ -525,6 +530,49 @@ value lists one log line per problem found."
                                          (:below (list tx (+ ty th) kind)))
                                        progress t))))))))))
             while progress)
+      ;; One line for each spec left out for a reason other than an
+      ;; absent head, which DISPLAY-NOTE-ABSENT-HEADS logs
+      (flet ((note (control &rest args)
+               (setf notes (append notes
+                                   (list (apply #'format nil control args)))))
+             (disabled (key)
+               (let ((state (display-layout-match
+                             key (remove-if (lambda (state) (getf state :enabled))
+                                            all-states))))
+                 (and state (getf state :name))))
+             (next-entry (entry)
+               (let ((target (target-state (second (relation entry)))))
+                 (and target (entry-for target)))))
+        (loop for spec in specs
+              for state in assigned
+              for key = (and (consp spec) (first spec))
+              when (and key (null state))
+                do (let* ((taken (display-layout-match key states))
+                          (index (and taken (position taken assigned)))
+                          (owner (and index (nth index specs))))
+                     (cond (owner
+                            (note "~S skipped: ~A is already placed by ~S"
+                                  key (getf taken :name) (first owner)))
+                           ((disabled key)
+                            (note "~S skipped: ~A is disabled" key (disabled key))))))
+        (dolist (entry entries)
+          (unless (gethash (getf entry :state) placed)
+            (let* ((key (getf entry :key))
+                   (target-key (second (relation entry)))
+                   (target (target-state target-key)))
+              (cond ((null target)
+                     (when (disabled target-key)
+                       (note "~S skipped: its relation target ~A is disabled"
+                             key (disabled target-key))))
+                    ((let ((seen '()))
+                       (do ((next (next-entry entry) (next-entry next)))
+                           ((or (null next) (eq next entry) (member next seen))
+                            (eq next entry))
+                         (push next seen)))
+                     (note "~S skipped: its relation targets form a cycle" key))
+                    (t
+                     (note "~S skipped: its relation target ~S is not placed"
+                           key target-key)))))))
       ;; Normalize the free group to a 0,0 origin
       (let ((free (loop for place being the hash-values of placed
                         when (eq (third place) :free)
