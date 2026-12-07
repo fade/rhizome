@@ -532,6 +532,25 @@
                         (and (member kitty *pending-fullscreen-requests*) t))
                   '(t t :fsl-hdmi t)))))
 
+        ;; A fullscreen window whose recorded head is gone stays
+        ;; windowed on the head it falls back to, so no fullscreen
+        ;; window there loses fullscreen
+        (let ((*pending-fullscreen-requests* nil))
+          (fresh-wm)
+          (let* ((dvi (head :fsg-dvi "DVI-D-1" 1920))
+                 (kitty (new-window :fsg-kitty "kitty-id" 3)))
+            (setf *takeover-state*
+                  (list :windows '(("kitty-id" :workspace 1 :number 2
+                                    :output "HDMI-A-1" :fullscreen t))))
+            (let ((*standard-output* (make-broadcast-stream)))
+              (restore-takeover-placement kitty)
+              (apply-takeover-trees))
+            (ok "fullscreen is not restored on a head other than the recorded one"
+                (list (eq (window-output kitty) dvi)
+                      (window-fullscreen-p kitty)
+                      *pending-fullscreen-requests*)
+                '(t nil nil))))
+
         ;; A takeover file from a build that recorded no fullscreen
         ;; still loads, and its windows stay windowed
         (let ((*takeover-state-path*

@@ -309,7 +309,7 @@ options, such as the :user mark, carry through unchanged."
 connector names are known, and fit its saved workspace to the output
 it ends on: the per-screen count there, not the count of the output
 it arrived on. WIN leaves the frame it holds when its workspace
-changes."
+changes. Return true when WIN ends on its saved output."
   (let ((saved (getf entry :output))
         (workspace (getf entry :workspace)))
     (when saved
@@ -319,12 +319,13 @@ changes."
         (let ((fitted (fit-saved-workspace workspace output)))
           (unless (eql fitted (window-workspace win))
             (frame-remove-window win)
-            (assign-window-workspace win fitted)))))))
+            (assign-window-workspace win fitted))))
+      (and output (eq output (find-output-by-connector saved))))))
 
 (defun apply-takeover-trees ()
   "The settled moment: rebuild every workspace's frame tree, request
-fullscreen for each recorded fullscreen window not yet fullscreen, and
-restore focus, then consume the takeover state. When the saved focused
+fullscreen for each recorded fullscreen window not yet fullscreen that
+is back on its recorded output, and restore focus, then consume the takeover state. When the saved focused
 window did not return, or none was saved, the window
 WORKSPACE-FOCUS-TARGET names for the current output takes focus."
   (when *takeover-state*
@@ -341,9 +342,11 @@ WORKSPACE-FOCUS-TARGET names for the current output takes focus."
                                      when (window-identifier w)
                                        collect w)
                              :key #'window-identifier :test #'equal)
-            when win
-              do (settle-takeover-window win (cdr pair))
-            when (and win (getf (cdr pair) :fullscreen)
+            for on-saved-output = (and win
+                                       (settle-takeover-window win (cdr pair)))
+            ;; Only on the recorded head: fullscreen on a fallback head
+            ;; would push that head's fullscreen window out of it
+            when (and on-saved-output (getf (cdr pair) :fullscreen)
                       (not (window-fullscreen-p win)))
               do (queue-fullscreen-request win t)
             when (and old-number win)
