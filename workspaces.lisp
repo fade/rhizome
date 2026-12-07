@@ -512,14 +512,14 @@ takeover/relogin clustering bug."
                    (not (window-floating-p win)))
           (float-window win :animate nil))
         (when (getf state :workspace)
-          (assign-window-workspace
-            win (fit-saved-workspace (getf state :workspace)
-                                     (or (window-output win)
-                                         (first (all-outputs)))))
-          (restore-window win)
           ;; Stamp the output so the manage pass adopts the window
-          ;; onto ITS remembered output and workspace
-          (restore-window-output win (getf state :output)))
+          ;; onto ITS remembered output and workspace; the workspace
+          ;; is fitted to the output WIN ends on
+          (let ((output (restore-window-output win (getf state :output))))
+            (assign-window-workspace
+              win (fit-saved-workspace (getf state :workspace)
+                                       (or output (first (all-outputs))))))
+          (restore-window win))
         (request-manage-dirty)
         (format t "~&; Rhizome: restored placement for ~A (workspace ~A)~%"
                 (window-identifier win) (getf state :workspace))))))

@@ -300,16 +300,17 @@ position or dimensions arrive and when an output is removed."
   (when *workspace-counts-deferred*
     (reconcile-workspace-counts)))
 
-(defun fit-saved-workspace (workspace output)
+(defun fit-saved-workspace (workspace output &optional (log t))
   "WORKSPACE (1-based) from saved state, or OUTPUT's last workspace
-when WORKSPACE is past OUTPUT's count (logged in one line). The saved
-state itself is left as it is."
+when WORKSPACE is past OUTPUT's count, logged in one line when LOG is
+true. The saved state itself is left as it is."
   (let ((count (workspace-count output)))
     (if (and (integerp workspace) (> workspace count))
         (progn
-          (format t "~&; Rhizome: saved workspace ~D is past ~A's ~D workspaces: using workspace ~A~%"
-                  workspace (or (output-connector-name output) "the output")
-                  count (workspace-label output count))
+          (when log
+            (format t "~&; Rhizome: saved workspace ~D is past ~A's ~D workspaces: using workspace ~A~%"
+                    workspace (or (output-connector-name output) "the output")
+                    count (workspace-label output count)))
           count)
         workspace)))
 
