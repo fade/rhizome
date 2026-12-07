@@ -204,7 +204,40 @@
                       "a takeover with no saved focus focuses a restored window")
                   (list *takeover-state*
                         (and (member (focused) (list m1 m2)) t))
-                  '(nil t)))))))
+                  '(nil t))))
+
+          ;; --- Saved focus gone, and a window focused before the
+          ;; takeover settles: that window keeps focus ---
+          (clrhash *windows*)
+          (clrhash *window-number-map*)
+          (clrhash *window-workspace*)
+          (clrhash *frame-trees*)
+          (clrhash *current-frames*)
+          (clrhash *workspace-last-focus*)
+          (setf (seat-focused-window seat) nil
+                *pending-autofocus* nil
+                *last-registered-window* nil
+                *selected-output* one
+                (gethash one *output-workspace*) 1
+                (gethash two *output-workspace*) 1
+                *takeover-state*
+                (list :outputs '(("Virtual-1" . 1) ("Virtual-2" . 1))
+                      :windows '(("m1" :workspace 1 :output "Virtual-1" :number 1)
+                                 ("m2" :workspace 1 :output "Virtual-1" :number 2))
+                      :focused "closed-id"
+                      :trees '((("Virtual-1" . 1)
+                                . (:split :horizontal (:rect 0 0 1920 1080)
+                                   (:frame (:rect 0 0 960 1080) 1)
+                                   (:frame (:rect 960 0 960 1080) 2))))))
+          (let* ((m1 (arrive :tf-o1 "m1"))
+                 (m2 (arrive :tf-o2 "m2")))
+            (declare (ignore m2))
+            ;; The operator clicks m1 before the first manage pass
+            (setf (seat-focused-window seat) m1)
+            (pass)
+            (ok "a window focused before the takeover settles keeps focus"
+                (list *takeover-state* (eq (focused) m1))
+                '(nil t))))))
 
     (ignore-errors
      (delete-file (merge-pathnames "rhizome-test-takeover-focus.sexp"

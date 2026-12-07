@@ -468,9 +468,9 @@ focus, then consume the takeover state. A recorded fullscreen window
 back on its recorded output, and not yet fullscreen, gets a
 fullscreen request; one that settles elsewhere, because its head is
 gone or was still unnamed when the wait ran out, stays windowed. When
-the saved focused window did not return, or none was saved, the
-window WORKSPACE-FOCUS-TARGET names for the current output takes
-focus."
+the saved focused window did not return, or none was saved, and no
+seat holds a focused window, the window WORKSPACE-FOCUS-TARGET names
+for the current output takes focus."
   (when *takeover-state*
     ;; Heads named at boot may not have been known yet; by now they are
     (takeover-restore-output-workspaces)
@@ -513,9 +513,10 @@ focus."
               (error (e)
                 (format t "~&; Rhizome: takeover tree restore failed: ~A~%"
                         e))))))
-      ;; Focus the remembered window, if it returned; else the window
-      ;; a workspace switch would focus on the current output. Restored
-      ;; windows take no autofocus, so without this nothing has focus
+      ;; Focus the remembered window, if it returned; else, when no
+      ;; seat holds focus, the window a workspace switch would focus
+      ;; on the current output. Restored windows take no autofocus,
+      ;; so without this nothing has focus
       (let* ((focused-id (getf *takeover-state* :focused))
              (win (or (and focused-id
                            (find focused-id
@@ -525,6 +526,12 @@ focus."
                                  :key #'window-identifier :test #'equal))
                       (let ((output (current-output)))
                         (and output
+                             (notany (lambda (seat)
+                                       (let ((held (seat-focused-window seat)))
+                                         (and held
+                                              (gethash (window-proxy held)
+                                                       *windows*))))
+                                     (all-seats))
                              (workspace-focus-target
                               output (current-workspace output)))))))
         (when win
