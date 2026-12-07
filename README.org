@@ -947,7 +947,10 @@ earlier layout awaits the compositor's answer is sent after that
 answer. An output the layout names that is absent is skipped, and its
 key is logged once:
 =; Rhizome: display layout: no head matches "HDMI-A-9"=. An output the
-layout does not name keeps its position.
+layout does not name keeps its position unless a laid-out output would
+overlap it. Such an output moves to the right of every other output,
+top-aligned with the laid-out ones, in connector order. An output the
+layout places another against is never moved.
 
 Run =display-layout= from the command palette, or
 =rhizome-cmd display-layout=, to apply the layout again after placing

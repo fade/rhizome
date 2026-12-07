@@ -282,6 +282,37 @@
              (remove "DVI-D-1" (positions) :key #'first :test #'string=))
            '(("HDMI-A-1" 3080 300) ("eDP-1" 5000 300)))
 
+      ;; An unnamed head the layout would overlap moves clear of it
+      (reset '(("DP-2" :primary t) ("DP-3" :right-of "DP-2")))
+      (let ((edp (mode 1920 1200 60))
+            (dp (mode 1920 1080 60)))
+        (head "eDP-1" "BOE 0x095F" (list edp) edp 0 0)
+        (head "DP-2" "Dell Inc. DELL P2419H 5C1F3K2" (list dp) dp 1920 0)
+        (head "DP-3" "Dell Inc. DELL P2419H 9D2G4L3" (list dp) dp 3840 0))
+      (try "an unnamed head the layout would overlap moves right of it"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-2" 0 0) ("DP-3" 1920 0) ("eDP-1" 3840 0)))
+      (try "the moved head holds on the next apply"
+           (lambda ()
+             (fire :succeeded)
+             (place-head "DP-2" 0 0)
+             (place-head "DP-3" 1920 0)
+             (place-head "eDP-1" 3840 0)
+             (setf requests '())
+             (list (quietly #'display-apply-layout) (sent-p)))
+           '(:unchanged nil))
+
+      (reset '(("HDMI-A-1" :position (0 0)) ("DVI-D-1" :right-of "HDMI-A-1")))
+      (ghost)
+      (let ((edp (mode 2560 1600 60))
+            (dp (mode 1920 1080 60)))
+        (head "eDP-1" "BOE 0x095F" (list edp) edp 0 0)
+        (head "DP-1" "Goldstar Company Ltd LG ULTRAGEAR" (list dp) dp 1920 0))
+      (try "unnamed heads that would overlap move in connector order"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-1" 3840 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)
+             ("eDP-1" 5760 0)))
+
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
       (ghost)
       (let ((off (mode 1920 1080 60)))

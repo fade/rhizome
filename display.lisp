@@ -203,7 +203,9 @@ override. Returns T when the apply was sent."
 ;;; no primary output. Heads placed from :position or :primary are
 ;;; shifted together so their minimum x and y are 0. A head placed
 ;;; against an unnamed head is placed against its current position
-;;; and is not shifted.
+;;; and is not shifted. Any other unnamed head keeps its position
+;;; unless a placed head would overlap it, and then moves to the right
+;;; of every other head.
 
 (defvar *display-layout-pending* nil
   "True while a configuration sent by DISPLAY-APPLY-LAYOUT awaits
@@ -408,7 +410,11 @@ plist per placed spec, in spec order:
   :mode   the mode to set (the override, else the current mode)
   :scale  the scale to set (the override, else the current scale)
 A spec whose head is absent, or whose relation names an absent head,
-is left out, and its head keeps its position. An invalid :scale or
+is left out, and its head keeps its position. A head no spec names
+keeps its position unless a placed head would overlap it; such heads
+follow the placed specs in the result, each at the right of every
+other head and top-aligned with the placed ones, in name order. A
+head a relation places against is never moved. An invalid :scale or
 :position is ignored (see DISPLAY-LAYOUT-CLEAN-OPTIONS). The second
 value lists one log line per problem found."
   (let* ((states (remove-if-not (lambda (state) (getf state :enabled))
@@ -440,7 +446,9 @@ value lists one log line per problem found."
                                             (getf state :scale)
                                             1))))))
          ;; state -> (x y kind); kind :free is normalized, :fixed is not
-         (placed (make-hash-table :test 'eq)))
+         (placed (make-hash-table :test 'eq))
+         ;; unnamed heads a relation places against
+         (anchors '()))
     (labels ((size (entry)
                (display-logical-size (getf entry :mode) (getf entry :scale)
                                      (getf (getf entry :state) :transform)))
@@ -461,8 +469,20 @@ value lists one log line per problem found."
                (or (gethash state placed)
                    (unless (entry-for state)
                      ;; an unnamed head stays where it is
+                     (pushnew state anchors)
                      (let ((pos (getf state :position)))
                        (list (or (car pos) 0) (or (cdr pos) 0) :fixed)))))
+             (state-rect (state)
+               ;; (x y w h) of a head not in the layout, where it is now
+               (let ((pos (getf state :position)))
+                 (multiple-value-bind (w h) (target-size state)
+                   (list (or (car pos) 0) (or (cdr pos) 0) w h))))
+             (overlap-p (a b)
+               (destructuring-bind (ax ay aw ah) a
+                 (destructuring-bind (bx by bw bh) b
+                   (and (plusp aw) (plusp ah) (plusp bw) (plusp bh)
+                        (< ax (+ bx bw)) (< bx (+ ax aw))
+                        (< ay (+ by bh)) (< by (+ ay ah))))))
              (target-size (state)
                (let ((entry (entry-for state)))
                  (if entry
@@ -515,15 +535,43 @@ value lists one log line per problem found."
             (dolist (place free)
               (decf (first place) dx)
               (decf (second place) dy)))))
-      (values
-       (loop for entry in entries
-             for place = (gethash (getf entry :state) placed)
-             when place
-               collect (list :state (getf entry :state)
-                             :x (first place) :y (second place)
-                             :mode (getf entry :mode)
-                             :scale (getf entry :scale)))
-       notes))))
+      (let* ((plan (loop for entry in entries
+                         for place = (gethash (getf entry :state) placed)
+                         when place
+                           collect (list :state (getf entry :state)
+                                         :x (first place) :y (second place)
+                                         :mode (getf entry :mode)
+                                         :scale (getf entry :scale))))
+             (laid (append (mapcar (lambda (item)
+                                     (multiple-value-bind (w h)
+                                         (size (entry-for (getf item :state)))
+                                       (list (getf item :x) (getf item :y) w h)))
+                                   plan)
+                           (mapcar #'state-rect anchors)))
+             (unnamed (remove-if (lambda (state)
+                                   (or (entry-for state) (member state anchors)))
+                                 states))
+             (movers (remove-if-not
+                      (lambda (state)
+                        (let ((rect (state-rect state)))
+                          (some (lambda (other) (overlap-p rect other)) laid)))
+                      unnamed)))
+        ;; An unnamed head the layout would overlap goes to the right of
+        ;; every other head, top-aligned with the layout, in name order
+        (when movers
+          (let ((x (reduce #'max
+                           (append laid
+                                   (mapcar #'state-rect
+                                           (set-difference unnamed movers)))
+                           :key (lambda (rect) (+ (first rect) (third rect)))))
+                (y (reduce #'min laid :key #'second)))
+            (dolist (state movers)
+              (setf plan (append plan
+                                 (list (list :state state :x x :y y
+                                             :mode (getf state :current-mode)
+                                             :scale (or (getf state :scale) 1)))))
+              (incf x (third (state-rect state))))))
+        (values plan notes)))))
 
 (defun display-layout-holds-p (plan)
   "Whether every head in PLAN already has its planned position, mode,
