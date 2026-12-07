@@ -910,7 +910,10 @@ Each entry is a key followed by options:
 | =:scale N=                 | a scale, such as =1.5=                                    |
 
 A key matches an output's connector name (=HDMI-A-1=), or failing that
-a part of its description. Both matches ignore case. A layout written
+a part of its description. Both matches ignore case. Connector names
+are matched for every entry before any description, and the connector
+name in parentheses at the end of a description is not searched, so
+=DP-1= never matches eDP-1. A layout written
 for a docked laptop can therefore name the monitor (="DELL U2412M"=)
 rather than the port it is plugged into. Relative placement uses each
 output's current mode, or the =:mode= given, divided by its scale, and

@@ -191,7 +191,9 @@ override. Returns T when the apply was sent."
 ;;;
 ;;; (:displays (:layout SPECS)) positions heads declaratively. Each
 ;;; spec is (KEY . OPTIONS); KEY matches a head's connector name, or
-;;; failing that a substring of its description, ignoring case.
+;;; failing that a substring of its description without the
+;;; connector part, ignoring case. Connector names are matched for
+;;; every spec before any description.
 ;;; OPTIONS:
 ;;;   :position (X Y)    explicit position
 ;;;   :primary T         anchor at 0,0 for relative placement
@@ -290,16 +292,57 @@ two strings, EQUAL otherwise."
       (string-equal a b)
       (equal a b)))
 
+(defun display-description-sans-connector (description)
+  "DESCRIPTION without the parenthesized connector part wlroots ends it
+with, as in \"Dell Inc. DELL U2412M 0FFXD (DVI-D-1)\". Without it, a
+key such as \"DP-1\" would match the description of eDP-1."
+  (ppcre:regex-replace "\\s*\\([^()]*\\)\\s*$" description ""))
+
+(defun display-layout-name-match (key states)
+  "The state in STATES whose name is KEY ignoring case, or NIL."
+  (find key states :key (lambda (state) (getf state :name))
+                   :test #'display-layout-key=))
+
+(defun display-layout-description-match (key states)
+  "The first state in STATES whose description, without its connector
+part (see DISPLAY-DESCRIPTION-SANS-CONNECTOR), contains KEY ignoring
+case, or NIL."
+  (and (stringp key)
+       (find-if (lambda (state)
+                  (let ((description (getf state :description)))
+                    (and (stringp description)
+                         (search key (display-description-sans-connector
+                                      description)
+                                 :test #'char-equal))))
+                states)))
+
 (defun display-layout-match (key states)
   "The state in STATES whose name is KEY ignoring case, else the first
-whose description contains KEY ignoring case, else NIL."
-  (or (find key states :key (lambda (state) (getf state :name))
-                       :test #'display-layout-key=)
-      (find-if (lambda (state)
-                 (let ((description (getf state :description)))
-                   (and (stringp key) (stringp description)
-                        (search key description :test #'char-equal))))
-               states)))
+whose description contains KEY (see DISPLAY-LAYOUT-DESCRIPTION-MATCH),
+else NIL."
+  (or (display-layout-name-match key states)
+      (display-layout-description-match key states)))
+
+(defun display-layout-assign (specs states)
+  "The head state each spec in SPECS lays out, as a list parallel to
+SPECS holding NIL for a spec that takes no head. Each state in STATES
+goes to one spec at most. Connector names are matched for every spec
+before any description, so a description key never takes a head that
+a later spec names exactly."
+  (let ((keys (mapcar (lambda (spec) (and (consp spec) (first spec))) specs))
+        (assigned (make-list (length specs)))
+        (free states))
+    (flet ((assign (matcher)
+             (loop for key in keys
+                   for cell on assigned
+                   unless (or (car cell) (null key))
+                     do (let ((state (funcall matcher key free)))
+                          (when state
+                            (setf (car cell) state
+                                  free (remove state free)))))))
+      (assign #'display-layout-name-match)
+      (assign #'display-layout-description-match))
+    assigned))
 
 (defun display-layout-scale (value)
   "VALUE as a scale to send, or NIL when river cannot take it: VALUE
@@ -369,13 +412,12 @@ value lists one log line per problem found."
                                 states))
          (notes '())
          (entries
-           (let ((free states))
+           (let ((assigned (display-layout-assign specs states)))
              (loop for spec in specs
+                   for state in assigned
                    for key = (and (consp spec) (first spec))
-                   for state = (and key (display-layout-match key free))
                    when state
-                     do (setf free (remove state free))
-                     and collect
+                     collect
                          (let* ((options
                                   (multiple-value-bind (clean problems)
                                       (display-layout-clean-options key (rest spec))

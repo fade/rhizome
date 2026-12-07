@@ -95,9 +95,13 @@
                  mode))
              (head (name description modes current x y &key (scale 1)
                                                          (enabled t))
+               ;; DESCRIPTION is make, model, and serial; the connector
+               ;; in parentheses follows, the shape of wlroots' DRM
+               ;; backend format string "%s %s%s%s (%s%s%s)"
                (let ((head (make-instance 'wl:wl-proxy)))
                  (setf (gethash head *display-heads*)
-                       (list :head head :name name :description description
+                       (list :head head :name name
+                             :description (format nil "~A (~A)" description name)
                              :enabled enabled :modes modes
                              :current-mode current
                              :position (cons x y) :scale scale))
@@ -299,6 +303,40 @@
       (reset '(("syncmaster" :left-of "U2412M") ("U2412M" :primary t)))
       (ghost)
       (try "heads match by a description substring, ignoring case"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)))
+
+      ;; A connector name never matches another head through the
+      ;; connector part of its description
+      (reset '(("DP-1" :position (0 0) :scale 2) ("eDP-1" :position (2000 0))))
+      (let ((edp (mode 2560 1600 60)))
+        (head "eDP-1" "BOE 0x095F" (list edp) edp 0 0))
+      (try "an absent DP-1 does not match eDP-1 and is logged"
+           (lambda ()
+             (let ((result nil))
+               (list (remove-if-not
+                      (lambda (line) (search "no head matches" line))
+                      (uiop:split-string
+                       (with-output-to-string (*standard-output*)
+                         (setf result (display-apply-layout)))
+                       :separator '(#\Newline)))
+                     result
+                     (sent-p))))
+           '(("; Rhizome: display layout: no head matches \"DP-1\"")
+             :unchanged nil))
+
+      (reset '(("DP-1" :primary t) ("DP-10" :right-of "DP-1")))
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-10" "Goldstar Company Ltd LG ULTRAGEAR" (list dp) dp 1920 0))
+      (try "an absent DP-1 does not match DP-10"
+           (lambda () (list (quietly #'display-apply-layout) (sent-p)))
+           '(:unchanged nil))
+
+      (reset '(("U2412M" :position (0 0))
+               ("DVI-D-1" :right-of "HDMI-A-1")
+               ("HDMI-A-1" :primary t)))
+      (ghost)
+      (try "an earlier description key does not take a head a later key names"
            (lambda () (quietly #'display-apply-layout) (positions))
            '(("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)))
 
