@@ -147,7 +147,7 @@ the frame is larger than the area (scratchpad-fit-usable-area)."
     (when (and win (gethash (window-proxy win) *windows*))
       (scratchpad-bring-to-view win)
       ;; Un-minimize; the next render pass sends river's show
-      (setf (window-minimized-p win) nil)
+      (restore-window win)
       (unless (window-floating-p win)
         (multiple-value-bind (x y) (scratchpad-centre-position win)
           (float-window win :x x :y y))

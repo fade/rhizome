@@ -646,6 +646,25 @@ focused border on every side, and a 25 pixel titlebar above."
                            (setf (gethash "sp-remembered" *window-state*)
                                  (list :workspace 2 :float t))
                            (restore-window-state win))))
+             (restores "a scratchpad show"
+                       (lambda (win out)
+                         (declare (ignore out))
+                         (setf (gethash "term" *scratchpads*)
+                               (list :window win :command "foot"
+                                     :visible nil))
+                         (toggle-scratchpad "term")))
+             (restores "a launch onto a minimized window"
+                       (lambda (win out)
+                         (let ((*launch-claims*
+                                 (list (make-launch-claim
+                                        :command "foot" :pid 4242
+                                        :output out :workspace 2
+                                        :after -1
+                                        :expires (+ (get-universal-time)
+                                                    60)))))
+                           (setf (window-unreliable-pid win) 4242)
+                           (unwind-protect (launch-claim-match win)
+                             (remhash win *window-launch-targets*)))))
              (fresh)
              (let ((win (mk-float :sp-shown (mk-out :sp-out))))
                (setf count 0)
