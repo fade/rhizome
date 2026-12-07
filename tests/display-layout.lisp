@@ -114,6 +114,7 @@
                      *display-layout-failed* nil
                      *display-head-set* nil
                      *display-layout-absent-keys* nil
+                     *display-layout-notes* nil
                      requests '()
                      configs '()
                      destroyed '())
@@ -338,6 +339,62 @@
                                       :test-not #'eq)
                    :key #'second :test #'string=))
            '(:mode "HDMI-A-1" 1920 1080))
+
+      ;; Invalid values never reach the compositor: a zero or negative
+      ;; scale is a protocol error that ends the connection
+      (dolist (bad '(0 -1 0.003 "2"))
+        (reset (list (list "DVI-D-1" :position '(0 0) :scale bad)
+                     '("HDMI-A-1" :right-of "DVI-D-1")))
+        (ghost :hdmi-x 0 :dvi-x 1920)
+        (try (format nil "a :scale of ~S is not sent and DVI-D-1 keeps scale 1" bad)
+             (lambda ()
+               (quietly #'display-apply-layout)
+               (remove-if-not (lambda (r) (and (eq (first r) :scale)
+                                               (string= (second r) "DVI-D-1")))
+                              requests))
+             '((:scale "DVI-D-1" 1))))
+      (flet ((problem-lines ()
+               (remove-if-not
+                (lambda (line) (search "ignored" line))
+                (uiop:split-string
+                 (with-output-to-string (*standard-output*)
+                   (display-apply-layout))
+                 :separator '(#\Newline)))))
+        (reset '(("DVI-D-1" :position (0 0) :scale 0)))
+        (ghost)
+        (try "an invalid :scale is logged"
+             #'problem-lines
+             '("; Rhizome: display layout: \"DVI-D-1\" :scale 0 ignored: not a real number of at least 1/256"))
+        (try "an invalid :scale is logged once"
+             #'problem-lines
+             '()))
+      (dolist (bad '((1920.0 0) (0 . 0) (0) "0,0"))
+        (reset (list (list "DVI-D-1" :position bad)))
+        (ghost)
+        (try (format nil "a :position of ~S is ignored and nothing is sent" bad)
+             (lambda () (list (quietly #'display-apply-layout) (sent-p)))
+             '(:unchanged nil)))
+      (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
+      (ghost)
+      (try "a configuration that fails while being built is destroyed"
+           (lambda ()
+             (let ((set-scale (symbol-function
+                               'rwm:zwlr-output-configuration-head-v1.set-scale)))
+               (setf (symbol-function 'rwm:zwlr-output-configuration-head-v1.set-scale)
+                     (lambda (conf-head scale)
+                       (declare (ignore conf-head scale))
+                       (error "set_scale failed")))
+               (unwind-protect
+                    (handler-case (quietly #'display-apply-layout)
+                      (error () nil))
+                 (setf (symbol-function 'rwm:zwlr-output-configuration-head-v1.set-scale)
+                       set-scale)))
+             (list (length configs)
+                   (and (member (first configs) destroyed) t)
+                   (wl:wl-proxy-hooks (first configs))
+                   (and (assoc :apply requests) t)
+                   *display-layout-pending*))
+           '(1 t nil nil nil))
 
       ;; Logging and the configuration's lifetime
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))

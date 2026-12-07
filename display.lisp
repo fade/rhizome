@@ -240,6 +240,10 @@ DISPLAY-HEAD-SET returns it. NIL before the first done.")
   "The layout keys that matched no head when absent heads were last
 logged, in spec order.")
 
+(defvar *display-layout-notes* nil
+  "The layout problems logged by the last DISPLAY-NOTE-LAYOUT-PROBLEMS,
+as log lines. A problem is logged once while it persists.")
+
 (defun display-head-set ()
   "The current heads as (name . enabled-p) pairs, ordered by name."
   (mapcar (lambda (state)
@@ -297,6 +301,59 @@ whose description contains KEY ignoring case, else NIL."
                         (search key description :test #'char-equal))))
                states)))
 
+(defun display-layout-scale (value)
+  "VALUE as a scale to send, or NIL when river cannot take it: VALUE
+must be a real number from 1/256 to the largest wl_fixed value. A zero
+or negative scale is a protocol error that ends the connection."
+  (and (realp value)
+       (<= 1/256 value #x7fffffff/256)
+       value))
+
+(defun display-layout-position-p (value)
+  "Whether VALUE is a position to send: a list of two (SIGNED-BYTE 32)
+integers."
+  (and (consp value) (consp (cdr value)) (null (cddr value))
+       (typep (first value) '(signed-byte 32))
+       (typep (second value) '(signed-byte 32))))
+
+(defun display-layout-clean-options (key options)
+  "OPTIONS of the layout spec for KEY without an invalid :scale or
+:position. Return (values options notes), NOTES holding one log line
+per option removed. OPTIONS that are not a property list are removed
+whole."
+  (if (not (handler-case (evenp (list-length options))
+             ;; a dotted or circular list
+             (type-error () nil)))
+      (values '()
+              (list (format nil "~S options ignored: not a property list"
+                            key)))
+      (let ((clean '()) (notes '()))
+        (loop for (option value) on options by #'cddr
+              do (case option
+                   (:scale
+                    (let ((scale (display-layout-scale value)))
+                      (if scale
+                          (setf clean (list* scale option clean))
+                          (push (format nil "~S :scale ~S ignored: not a real number of at least 1/256"
+                                        key value)
+                                notes))))
+                   (:position
+                    (if (display-layout-position-p value)
+                        (setf clean (list* value option clean))
+                        (push (format nil "~S :position ~S ignored: not a list of two integers"
+                                      key value)
+                              notes)))
+                   (t (setf clean (list* value option clean)))))
+        (values (nreverse clean) (nreverse notes)))))
+
+(defun display-note-layout-problems (notes)
+  "Log each line in NOTES that the previous call did not log, and
+record NOTES for the next call."
+  (dolist (note notes)
+    (unless (member note *display-layout-notes* :test #'string=)
+      (format t "~&; Rhizome: display layout: ~A~%" note)))
+  (setf *display-layout-notes* notes))
+
 (defun display-resolve-layout (specs states)
   "Resolve layout SPECS against the enabled head STATES. Return one
 plist per placed spec, in spec order:
@@ -305,9 +362,12 @@ plist per placed spec, in spec order:
   :mode   the mode to set (the override, else the current mode)
   :scale  the scale to set (the override, else the current scale)
 A spec whose head is absent, or whose relation names an absent head,
-is left out, and its head keeps its position."
+is left out, and its head keeps its position. An invalid :scale or
+:position is ignored (see DISPLAY-LAYOUT-CLEAN-OPTIONS). The second
+value lists one log line per problem found."
   (let* ((states (remove-if-not (lambda (state) (getf state :enabled))
                                 states))
+         (notes '())
          (entries
            (let ((free states))
              (loop for spec in specs
@@ -316,7 +376,11 @@ is left out, and its head keeps its position."
                    when state
                      do (setf free (remove state free))
                      and collect
-                         (let* ((options (rest spec))
+                         (let* ((options
+                                  (multiple-value-bind (clean problems)
+                                      (display-layout-clean-options key (rest spec))
+                                    (setf notes (append notes problems))
+                                    clean))
                                 (wanted (getf options :mode))
                                 (mode (and wanted
                                            (display-find-mode state wanted))))
@@ -406,13 +470,15 @@ is left out, and its head keeps its position."
             (dolist (place free)
               (decf (first place) dx)
               (decf (second place) dy)))))
-      (loop for entry in entries
-            for place = (gethash (getf entry :state) placed)
-            when place
-              collect (list :state (getf entry :state)
-                            :x (first place) :y (second place)
-                            :mode (getf entry :mode)
-                            :scale (getf entry :scale))))))
+      (values
+       (loop for entry in entries
+             for place = (gethash (getf entry :state) placed)
+             when place
+               collect (list :state (getf entry :state)
+                             :x (first place) :y (second place)
+                             :mode (getf entry :mode)
+                             :scale (getf entry :scale)))
+       notes))))
 
 (defun display-layout-holds-p (plan)
   "Whether every head in PLAN already has its planned position, mode,
@@ -438,38 +504,55 @@ and scale."
   "Send one configuration: heads in PLAN take their planned position,
 mode, and scale; every other enabled head is restated as it is, and a
 disabled head stays disabled. Sets *DISPLAY-LAYOUT-PENDING*. River's
-answer goes to DISPLAY-LAYOUT-ANSWERED."
+answer goes to DISPLAY-LAYOUT-ANSWERED. A configuration not applied
+because of an error is destroyed before the error propagates."
   (let* ((serial *display-serial*)
+         (summary (display-layout-summary plan))
+         ;; (head) to disable, or (head mode scale pos) to enable
+         (requests
+           (mapcar (lambda (state)
+                     (let ((item (find (getf state :head) plan
+                                       :key (lambda (item)
+                                              (getf (getf item :state) :head)))))
+                       (if (not (getf state :enabled))
+                           (list (getf state :head))
+                           (list (getf state :head)
+                                 (if item (getf item :mode) (getf state :current-mode))
+                                 (if item (getf item :scale) (getf state :scale))
+                                 (if item
+                                     (cons (getf item :x) (getf item :y))
+                                     (getf state :position))))))
+                   (display-heads)))
          (config (rwm:zwlr-output-manager-v1.create-configuration
                   *output-manager* serial))
-         (summary (display-layout-summary plan)))
-    (push (lambda (event-name &rest args)
-            (declare (ignore args))
-            (when (member event-name '(:succeeded :failed :cancelled))
-              (display-layout-answered event-name config serial summary)))
-          (wl:wl-proxy-hooks config))
-    (dolist (state (display-heads))
-      (let ((head (getf state :head))
-            (item (find (getf state :head) plan
-                        :key (lambda (item) (getf (getf item :state) :head)))))
-        (if (not (getf state :enabled))
-            (rwm:zwlr-output-configuration-v1.disable-head config head)
-            (let ((conf-head (rwm:zwlr-output-configuration-v1.enable-head
-                              config head))
-                  (mode (if item (getf item :mode) (getf state :current-mode)))
-                  (scale (if item (getf item :scale) (getf state :scale)))
-                  (pos (if item
-                           (cons (getf item :x) (getf item :y))
-                           (getf state :position))))
-              (when mode
-                (rwm:zwlr-output-configuration-head-v1.set-mode conf-head mode))
-              (when scale
-                (rwm:zwlr-output-configuration-head-v1.set-scale conf-head scale))
-              (when pos
-                (rwm:zwlr-output-configuration-head-v1.set-position
-                 conf-head (car pos) (cdr pos)))))))
-    (rwm:zwlr-output-configuration-v1.apply config)
-    (setf *display-layout-pending* t)))
+         (applied nil))
+    (unwind-protect
+         (progn
+           (push (lambda (event-name &rest args)
+                   (declare (ignore args))
+                   (when (member event-name '(:succeeded :failed :cancelled))
+                     (display-layout-answered event-name config serial summary)))
+                 (wl:wl-proxy-hooks config))
+           (dolist (request requests)
+             (destructuring-bind (head &optional (mode nil enablep) scale pos)
+                 request
+               (if (not enablep)
+                   (rwm:zwlr-output-configuration-v1.disable-head config head)
+                   (let ((conf-head (rwm:zwlr-output-configuration-v1.enable-head
+                                     config head)))
+                     (when mode
+                       (rwm:zwlr-output-configuration-head-v1.set-mode conf-head mode))
+                     (when scale
+                       (rwm:zwlr-output-configuration-head-v1.set-scale conf-head scale))
+                     (when pos
+                       (rwm:zwlr-output-configuration-head-v1.set-position
+                        conf-head (car pos) (cdr pos)))))))
+           (rwm:zwlr-output-configuration-v1.apply config)
+           (setf applied t
+                 *display-layout-pending* t))
+      (unless applied
+        (setf (wl:wl-proxy-hooks config) nil)
+        (rwm:zwlr-output-configuration-v1.destroy config)))))
 
 (defun display-layout-answered (outcome config serial summary)
   "Handle river's OUTCOME (:succeeded, :failed, or :cancelled) for
@@ -547,7 +630,8 @@ Return one of:
   :no-layout   SPECS is empty
   :no-manager  the output manager is not bound
 Keys in SPECS that match no head are logged (see
-DISPLAY-NOTE-ABSENT-HEADS). Outside an automatic retry, resets
+DISPLAY-NOTE-ABSENT-HEADS), and so is each problem the layout has (see
+DISPLAY-NOTE-LAYOUT-PROBLEMS). Outside an automatic retry, resets
 *DISPLAY-LAYOUT-RETRIES*."
   (unless *display-layout-retrying*
     (setf *display-layout-retries* 0))
@@ -559,7 +643,8 @@ DISPLAY-NOTE-ABSENT-HEADS). Outside an automatic retry, resets
         (t
          (let ((heads (display-heads)))
            (display-note-absent-heads specs heads)
-           (let ((plan (display-resolve-layout specs heads)))
+           (multiple-value-bind (plan notes) (display-resolve-layout specs heads)
+             (display-note-layout-problems notes)
              (if (display-layout-holds-p plan)
                  :unchanged
                  (progn (setf *display-layout-sent*
