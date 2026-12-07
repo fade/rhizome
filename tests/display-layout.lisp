@@ -95,9 +95,13 @@
                  mode))
              (head (name description modes current x y &key (scale 1)
                                                          (enabled t))
+               ;; DESCRIPTION is make, model, and serial; the connector
+               ;; in parentheses follows, the shape of wlroots' DRM
+               ;; backend format string "%s %s%s%s (%s%s%s)"
                (let ((head (make-instance 'wl:wl-proxy)))
                  (setf (gethash head *display-heads*)
-                       (list :head head :name name :description description
+                       (list :head head :name name
+                             :description (format nil "~A (~A)" description name)
                              :enabled enabled :modes modes
                              :current-mode current
                              :position (cons x y) :scale scale))
@@ -114,6 +118,7 @@
                      *display-layout-failed* nil
                      *display-head-set* nil
                      *display-layout-absent-keys* nil
+                     *display-layout-notes* nil
                      requests '()
                      configs '()
                      destroyed '())
@@ -256,6 +261,40 @@
              #'absent-lines
              '("; Rhizome: display layout: no head matches \"DP-7\"")))
 
+      ;; A spec left out for any other reason is logged, once
+      (flet ((skipped-lines ()
+               (remove-if-not
+                (lambda (line) (search "skipped" line))
+                (uiop:split-string
+                 (with-output-to-string (*standard-output*)
+                   (display-apply-layout))
+                 :separator '(#\Newline)))))
+        (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :left-of "HDMI-A-1")))
+        (ghost)
+        (try "specs whose relations form a cycle are logged"
+             #'skipped-lines
+             '("; Rhizome: display layout: \"HDMI-A-1\" skipped: its relation targets form a cycle"
+               "; Rhizome: display layout: \"DVI-D-1\" skipped: its relation targets form a cycle"))
+        (try "a cycle is logged once"
+             #'skipped-lines
+             '())
+        (reset '(("DP-2" :primary t) ("HDMI-A-1" :right-of "DP-2")
+                 ("DVI-D-1" :right-of "HDMI-A-1")))
+        (ghost)
+        (let ((off (mode 1920 1080 60)))
+          (head "DP-2" "Spare" (list off) nil 0 0 :enabled nil))
+        (try "a disabled head and a disabled relation target are logged"
+             #'skipped-lines
+             '("; Rhizome: display layout: \"DP-2\" skipped: DP-2 is disabled"
+               "; Rhizome: display layout: \"HDMI-A-1\" skipped: its relation target DP-2 is disabled"
+               "; Rhizome: display layout: \"DVI-D-1\" skipped: its relation target \"HDMI-A-1\" is not placed"))
+        (reset '(("U2412M" :primary t) ("Dell" :right-of "HDMI-A-1")
+                 ("HDMI-A-1" :left-of "U2412M")))
+        (ghost)
+        (try "a key whose head another key took is logged"
+             #'skipped-lines
+             '("; Rhizome: display layout: \"Dell\" skipped: DVI-D-1 is already placed by \"U2412M\"")))
+
       ;; A head present but not named
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
       (ghost)
@@ -276,6 +315,60 @@
            (lambda () (quietly #'display-apply-layout)
              (remove "DVI-D-1" (positions) :key #'first :test #'string=))
            '(("HDMI-A-1" 3080 300) ("eDP-1" 5000 300)))
+
+      ;; An unnamed head the layout would overlap moves clear of it
+      (reset '(("DP-2" :primary t) ("DP-3" :right-of "DP-2")))
+      (let ((edp (mode 1920 1200 60))
+            (dp (mode 1920 1080 60)))
+        (head "eDP-1" "BOE 0x095F" (list edp) edp 0 0)
+        (head "DP-2" "Dell Inc. DELL P2419H 5C1F3K2" (list dp) dp 1920 0)
+        (head "DP-3" "Dell Inc. DELL P2419H 9D2G4L3" (list dp) dp 3840 0))
+      (try "an unnamed head the layout would overlap moves right of it"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-2" 0 0) ("DP-3" 1920 0) ("eDP-1" 3840 0)))
+      (try "the moved head holds on the next apply"
+           (lambda ()
+             (fire :succeeded)
+             (place-head "DP-2" 0 0)
+             (place-head "DP-3" 1920 0)
+             (place-head "eDP-1" 3840 0)
+             (setf requests '())
+             (list (quietly #'display-apply-layout) (sent-p)))
+           '(:unchanged nil))
+
+      (reset '(("HDMI-A-1" :position (0 0)) ("DVI-D-1" :right-of "HDMI-A-1")))
+      (ghost)
+      (let ((edp (mode 2560 1600 60))
+            (dp (mode 1920 1080 60)))
+        (head "eDP-1" "BOE 0x095F" (list edp) edp 0 0)
+        (head "DP-1" "Goldstar Company Ltd LG ULTRAGEAR" (list dp) dp 1920 0))
+      (try "unnamed heads that would overlap move in connector order"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-1" 3840 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)
+             ("eDP-1" 5760 0)))
+
+      ;; A skipped spec's head keeps its position and stays occupied
+      (reset '(("DP-1" :primary t)
+               ("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :left-of "HDMI-A-1")))
+      (ghost :dvi-x 1920 :hdmi-x 3840)
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-1" "Dell Inc. DELL P2419H 5C1F3K2" (list dp) dp 0 0)
+        (head "eDP-1" "BOE 0x095F" (list dp) dp 0 0))
+      (try "a moved head goes right of the heads of a cycle"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-1" 0 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 3840 0)
+             ("eDP-1" 5760 0)))
+
+      (reset '(("DP-1" :primary t)
+               ("HDMI-A-1" :right-of "DP-9") ("DVI-D-1" :right-of "HDMI-A-1")))
+      (ghost :dvi-x 1920 :hdmi-x 3840)
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-1" "Dell Inc. DELL P2419H 5C1F3K2" (list dp) dp 0 0)
+        (head "eDP-1" "BOE 0x095F" (list dp) dp 1920 0))
+      (try "an unnamed head on a skipped spec's head moves"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DP-1" 0 0) ("DVI-D-1" 1920 0) ("HDMI-A-1" 3840 0)
+             ("eDP-1" 5760 0)))
 
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
       (ghost)
@@ -298,6 +391,40 @@
       (reset '(("syncmaster" :left-of "U2412M") ("U2412M" :primary t)))
       (ghost)
       (try "heads match by a description substring, ignoring case"
+           (lambda () (quietly #'display-apply-layout) (positions))
+           '(("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)))
+
+      ;; A connector name never matches another head through the
+      ;; connector part of its description
+      (reset '(("DP-1" :position (0 0) :scale 2) ("eDP-1" :position (2000 0))))
+      (let ((edp (mode 2560 1600 60)))
+        (head "eDP-1" "BOE 0x095F" (list edp) edp 0 0))
+      (try "an absent DP-1 does not match eDP-1 and is logged"
+           (lambda ()
+             (let ((result nil))
+               (list (remove-if-not
+                      (lambda (line) (search "no head matches" line))
+                      (uiop:split-string
+                       (with-output-to-string (*standard-output*)
+                         (setf result (display-apply-layout)))
+                       :separator '(#\Newline)))
+                     result
+                     (sent-p))))
+           '(("; Rhizome: display layout: no head matches \"DP-1\"")
+             :unchanged nil))
+
+      (reset '(("DP-1" :primary t) ("DP-10" :right-of "DP-1")))
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-10" "Goldstar Company Ltd LG ULTRAGEAR" (list dp) dp 1920 0))
+      (try "an absent DP-1 does not match DP-10"
+           (lambda () (list (quietly #'display-apply-layout) (sent-p)))
+           '(:unchanged nil))
+
+      (reset '(("U2412M" :position (0 0))
+               ("DVI-D-1" :right-of "HDMI-A-1")
+               ("HDMI-A-1" :primary t)))
+      (ghost)
+      (try "an earlier description key does not take a head a later key names"
            (lambda () (quietly #'display-apply-layout) (positions))
            '(("DVI-D-1" 1920 0) ("HDMI-A-1" 0 0)))
 
@@ -329,6 +456,33 @@
              (remove "HDMI-A-1" (positions) :key #'first :test #'string=))
            '(("DVI-D-1" 1706 0) ("eDP-1" 0 0)))
 
+      ;; A scale is compared and placed at the 24.8 fixed point value
+      ;; river applies: 1.2 becomes 307/256
+      (reset '(("DVI-D-1" :position (0 0) :scale 1.2)
+               ("HDMI-A-1" :right-of "DVI-D-1")))
+      (let ((dvi (mode 1920 1200 60))
+            (hdmi (mode 1920 1080 60)))
+        (head "DVI-D-1" "Dell Inc. DELL U2412M 0FFXD" (list dvi) dvi 0 0
+              :scale 307/256)
+        (head "HDMI-A-1" "Samsung Electric Company SyncMaster"
+              (list hdmi) hdmi 1601 0))
+      (try "a :scale of 1.2 holds against river's 307/256"
+           (lambda () (list (quietly #'display-apply-layout) (sent-p)))
+           '(:unchanged nil))
+
+      (reset '(("DVI-D-1" :primary t :scale 1.2)
+               ("HDMI-A-1" :right-of "DVI-D-1")))
+      (ghost)
+      (try "a :scale of 1.2 is sent as 307/256 and places a neighbour at 1601"
+           (lambda ()
+             (quietly #'display-apply-layout)
+             (list (positions)
+                   (find "DVI-D-1" (remove :scale requests :key #'first
+                                           :test-not #'eq)
+                         :key #'second :test #'string=)))
+           '((("DVI-D-1" 0 0) ("HDMI-A-1" 1601 0))
+             (:scale "DVI-D-1" 307/256)))
+
       (reset '(("HDMI-A-1" :position (0 0) :mode "800x600")))
       (ghost)
       (try "an unknown mode keeps the current mode"
@@ -338,6 +492,86 @@
                                       :test-not #'eq)
                    :key #'second :test #'string=))
            '(:mode "HDMI-A-1" 1920 1080))
+
+      ;; A fractional refresh picks the closest mode, not a rounded one
+      (reset)
+      (let* ((m60 (mode 1920 1080 60))
+             (m5994 (mode 1920 1080 2997/50))
+             (m50 (mode 1920 1080 50))
+             (state (gethash (head "HDMI-A-1" "Samsung Electric Company SyncMaster"
+                                   (list m60 m5994 m50) m60 0 0)
+                             *display-heads*)))
+        (flet ((refresh (string)
+                 (let ((mode (display-find-mode state string)))
+                   (and mode (getf (gethash mode *display-modes*) :refresh)))))
+          (try "@59.94 picks the 59.940 Hz mode over 60.000 Hz"
+               (lambda () (refresh "1920x1080@59.94"))
+               59940)
+          (try "@60 picks the 60.000 Hz mode over 59.940 Hz"
+               (lambda () (refresh "1920x1080@60"))
+               60000)
+          (try "no refresh picks the highest"
+               (lambda () (refresh "1920x1080"))
+               60000)
+          (try "a refresh no mode is near picks nothing"
+               (lambda () (refresh "1920x1080@75"))
+               nil)))
+
+      ;; Invalid values never reach the compositor: a zero or negative
+      ;; scale is a protocol error that ends the connection
+      (dolist (bad '(0 -1 0.003 "2"))
+        (reset (list (list "DVI-D-1" :position '(0 0) :scale bad)
+                     '("HDMI-A-1" :right-of "DVI-D-1")))
+        (ghost :hdmi-x 0 :dvi-x 1920)
+        (try (format nil "a :scale of ~S is not sent and DVI-D-1 keeps scale 1" bad)
+             (lambda ()
+               (quietly #'display-apply-layout)
+               (remove-if-not (lambda (r) (and (eq (first r) :scale)
+                                               (string= (second r) "DVI-D-1")))
+                              requests))
+             '((:scale "DVI-D-1" 1))))
+      (flet ((problem-lines ()
+               (remove-if-not
+                (lambda (line) (search "ignored" line))
+                (uiop:split-string
+                 (with-output-to-string (*standard-output*)
+                   (display-apply-layout))
+                 :separator '(#\Newline)))))
+        (reset '(("DVI-D-1" :position (0 0) :scale 0)))
+        (ghost)
+        (try "an invalid :scale is logged"
+             #'problem-lines
+             '("; Rhizome: display layout: \"DVI-D-1\" :scale 0 ignored: not a real number from 1/256 to 2147483647/256"))
+        (try "an invalid :scale is logged once"
+             #'problem-lines
+             '()))
+      (dolist (bad '((1920.0 0) (0 . 0) (0) "0,0"))
+        (reset (list (list "DVI-D-1" :position bad)))
+        (ghost)
+        (try (format nil "a :position of ~S is ignored and nothing is sent" bad)
+             (lambda () (list (quietly #'display-apply-layout) (sent-p)))
+             '(:unchanged nil)))
+      (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
+      (ghost)
+      (try "a configuration that fails while being built is destroyed"
+           (lambda ()
+             (let ((set-scale (symbol-function
+                               'rwm:zwlr-output-configuration-head-v1.set-scale)))
+               (setf (symbol-function 'rwm:zwlr-output-configuration-head-v1.set-scale)
+                     (lambda (conf-head scale)
+                       (declare (ignore conf-head scale))
+                       (error "set_scale failed")))
+               (unwind-protect
+                    (handler-case (quietly #'display-apply-layout)
+                      (error () nil))
+                 (setf (symbol-function 'rwm:zwlr-output-configuration-head-v1.set-scale)
+                       set-scale)))
+             (list (length configs)
+                   (and (member (first configs) destroyed) t)
+                   (wl:wl-proxy-hooks (first configs))
+                   (and (assoc :apply requests) t)
+                   *display-layout-pending*))
+           '(1 t nil nil nil))
 
       ;; Logging and the configuration's lifetime
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))
@@ -467,6 +701,27 @@
                (quietly #'apply-config)
                (sent-p))
              t))
+
+      ;; A dock that announces its heads one done at a time: each
+      ;; cancelled layout met a new head, so no retry counts toward the
+      ;; limit and the last head is laid out
+      (reset '(("DP-2" :primary t) ("DP-3" :right-of "DP-2")
+               ("DP-4" :right-of "DP-3") ("DP-5" :right-of "DP-4")))
+      (let ((dp (mode 1920 1080 60)))
+        (head "DP-2" "Dell Inc. DELL P2419H 1A" (list dp) dp 5000 0)
+        (quietly (lambda () (display-manager-event :done 8)))
+        (loop for name in '("DP-3" "DP-4" "DP-5")
+              for serial from 9
+              for x from 10000 by 1920
+              do (head name "Dell Inc. DELL P2419H 2B" (list dp) dp x 0)
+                 (quietly (lambda () (display-manager-event :done serial)))
+                 (setf requests '())
+                 (quietly (lambda () (fire :cancelled)))))
+      (try "a dock adding heads one at a time gets its last head laid out"
+           (lambda ()
+             (list (find :create requests :key #'first) (positions)))
+           '((:create 11)
+             (("DP-2" 0 0) ("DP-3" 1920 0) ("DP-4" 3840 0) ("DP-5" 5760 0))))
 
       ;; The manager's done event
       (reset '(("HDMI-A-1" :left-of "DVI-D-1") ("DVI-D-1" :primary t)))

@@ -276,22 +276,43 @@ number of windows moved. Saved state files are not rewritten."
   "True when RECONCILE-WORKSPACE-COUNTS deferred a fit because an
 output's connector name was pending.")
 
-(defun reconcile-workspace-counts ()
+(defparameter *workspace-fit-wait-limit* 3
+  "Output manager done events a deferred workspace fit waits through
+for output names. At the last of them the fit runs anyway.")
+
+(defvar *workspace-fit-dones-waited* 0
+  "Done events seen while a workspace fit was deferred, counted since
+the last fit that ran.")
+
+(defun reconcile-workspace-counts (&key done)
   "Fit every output to its workspace count (see
-fit-output-to-workspace-count). Runs from apply-config and on the
-output manager's done event. While output-management heads are known
-and some output matches none of them (OUTPUT-NAMES-PENDING-P), defer
-instead: set *WORKSPACE-COUNTS-DEFERRED* and return NIL. An output
-moved by a layout matches no head until both its new position and its
-head's arrive, and a fit in that gap would apply the global :count to
-a screen with its own."
-  (if (and (display-heads) (output-names-pending-p))
-      (progn (setf *workspace-counts-deferred* t)
-             nil)
-      (progn (setf *workspace-counts-deferred* nil)
-             (dolist (output (all-outputs))
-               (fit-output-to-workspace-count output))
-             t)))
+fit-output-to-workspace-count). Runs from apply-config and, with DONE
+true, on the output manager's done event. While output-management
+heads are known and some output matches none of them
+(OUTPUT-NAMES-PENDING-P), defer instead: set
+*WORKSPACE-COUNTS-DEFERRED* and return NIL. An output moved by a
+layout into the place of one of a different size matches no head
+until both its new position and its head's arrive, and a fit in that
+gap would apply the global :count to a screen with its own. Each done
+event with names still missing counts; on the
+*WORKSPACE-FIT-WAIT-LIMIT*th, the third by default, the fit runs
+anyway and logs one line."
+  (let ((pending (and (display-heads) (output-names-pending-p))))
+    (when (and pending done)
+      (incf *workspace-fit-dones-waited*)
+      (when (>= *workspace-fit-dones-waited* *workspace-fit-wait-limit*)
+        (format t "~&; Rhizome: workspace fit stopped waiting for output names after ~D done events; ~D output~:P unnamed~%"
+                *workspace-fit-dones-waited*
+                (count-if-not #'output-head-name (all-outputs)))
+        (setf pending nil)))
+    (if pending
+        (progn (setf *workspace-counts-deferred* t)
+               nil)
+        (progn (setf *workspace-counts-deferred* nil
+                     *workspace-fit-dones-waited* 0)
+               (dolist (output (all-outputs))
+                 (fit-output-to-workspace-count output))
+               t))))
 
 (defun reconcile-deferred-workspace-counts ()
   "Run a deferred RECONCILE-WORKSPACE-COUNTS once every output is

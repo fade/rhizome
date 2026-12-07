@@ -50,6 +50,8 @@
                (configure '(:animations (:enabled nil)))
                (when (boundp '*workspace-count-overrides*)
                  (clrhash (symbol-value '*workspace-count-overrides*)))
+               (when (boundp '*workspace-fit-dones-waited*)
+                 (setf (symbol-value '*workspace-fit-dones-waited*) 0))
                (setf *seats* (make-hash-table)
                      *windows* (make-hash-table)
                      *outputs* (make-hash-table)
@@ -132,7 +134,7 @@
           (ok "a done mid-move moves no window off DVI-D-1's workspaces"
               (lambda () (workspaces w2 w5 w7 w9))
               '(2 5 7 9))
-          (ok "a done mid-move keeps DVI-D-1's shown workspace"
+          (ok "a done mid-move keeps DVI-D-1's stored workspace"
               (lambda () (gethash dvi *output-workspace*))
               7)
           (quietly
@@ -201,6 +203,28 @@
               (lambda () (list (eq (window-output w7) dvi)
                                (window-workspace w7)))
               '(t 3))))
+
+      ;; --- A fit waiting on a name that never comes ---
+
+      (reset)
+      (multiple-value-bind (dvi-head hdmi-head dvi hdmi) (ghost)
+        (declare (ignore dvi-head hdmi-head hdmi))
+        ;; No head sits at 5000, so this output never takes a name
+        (let* ((lost (output :lost 5000 1280 1024 61))
+               (w7 (win :w7 dvi 7))
+               (g6 (win :g6 lost 6)))
+          (quietly (lambda () (display-manager-event :done 2)))
+          (quietly (lambda () (display-manager-event :done 3)))
+          (ok "a fit waits through two dones for an output's name"
+              (lambda () (workspaces w7 g6))
+              '(7 6))
+          (ok "the third done runs the fit anyway and logs it"
+              (lambda ()
+                (let ((log (with-output-to-string (*standard-output*)
+                             (display-manager-event :done 4))))
+                  (list (workspaces w7 g6)
+                        (and (search "stopped waiting for output names" log) t))))
+              '((7 4) t))))
 
       ;; --- Without output management the raw names stand ---
 
