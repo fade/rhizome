@@ -148,6 +148,60 @@
               (pos float) (list 440 (+ 36 232)))
           (setf *takeover-state* nil))
 
+        ;; --- The saved output is gone: the float is centred on the
+        ;; output it lands on ---
+        (fresh-wm)
+        (let* ((out (head :tf-gone-out))
+               (float (arrive :tf-gone-float out "gone-id")))
+          (setf *takeover-state*
+                (list :windows '(("gone-id" :workspace 1 :output "DP-2"
+                                  :float t :float-x 1500 :float-y 250
+                                  :float-width 400 :float-height 300
+                                  :number 1))))
+          (let ((*standard-output* (make-broadcast-stream)))
+            (restore-takeover-placement float))
+          (ok "a float whose saved output is gone awaits placement"
+              (window-placement-pending-p float) t)
+          (render out)
+          (commit-size float 400 300)
+          (render out)
+          (ok "a float whose saved output is gone is centred on its output"
+              (list (eq (window-output float) out) (pos float))
+              (list t (list 440 (+ 36 232))))
+          (setf *takeover-state* nil))
+
+        ;; --- The saved output is not named yet: the float stays on
+        ;; the output it lands on until the takeover settles, then
+        ;; returns to its saved position ---
+        (fresh-wm)
+        (let* ((out (head :tf-early-out))
+               (saved (make-instance 'rhizome-output :proxy :tf-early-saved
+                                     :x 1280 :y 0 :width 1280 :height 800))
+               (float (arrive :tf-early-float out "early-id")))
+          ;; River's numeric global name: no connector name yet
+          (setf (output-wl-output-name saved) 60
+                (gethash :tf-early-saved *outputs*) saved
+                (gethash saved *output-workspace*) 1
+                *takeover-state*
+                (list :windows '(("early-id" :workspace 1 :output "DP-2"
+                                  :float t :float-x 1500 :float-y 250
+                                  :float-width 400 :float-height 300
+                                  :number 1))))
+          (let ((*standard-output* (make-broadcast-stream)))
+            (restore-takeover-placement float))
+          (render out)
+          (commit-size float 400 300)
+          (render out)
+          (ok "a float whose saved output is not named yet stays on the output it lands on"
+              (eq (window-output float) out) t)
+          (setf (output-wl-output-name saved) "DP-2")
+          (let ((*standard-output* (make-broadcast-stream)))
+            (apply-takeover-trees))
+          (ok "once its saved output is named the float returns to its saved position"
+              (list (eq (window-output float) saved) (pos float)
+                    (window-workspace float))
+              '(t (1500 250) 1)))
+
         (ignore-errors (delete-file *takeover-state-path*)))))
 
   (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
