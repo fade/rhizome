@@ -391,8 +391,9 @@
                     (tree-windows dvi 1))
               (list t (list firefox) nil)))
 
-        ;; An old-format file (no :output key) and a recorded output
-        ;; that is gone both fall back to the current output
+        ;; An old-format entry (no :output key, in no tree) and a
+        ;; recorded output that is gone both fall back to the current
+        ;; output; an output recorded by wl_output name is found by it
         (fresh-wm)
         (let* ((dvi (head :fb-dvi "DVI-D-1" 1920))
                (hdmi (head :fb-hdmi "HDMI-A-1" 0))
@@ -410,11 +411,11 @@
             (restore-takeover-placement old)
             (restore-takeover-placement gone)
             (restore-takeover-placement numeric))
-          (ok "a numeric output key from an older file is treated as absent"
+          (ok "a window saved under a wl_output name returns to that output"
               (list (eq (window-output numeric) hdmi)
                     (eq (window-output numeric) dvi)
                     (window-workspace numeric))
-              '(t nil 4))
+              '(nil t 4))
           (ok "an old-format entry lands on the current output"
               (list (eq (window-output old) hdmi) (window-workspace old))
               '(t 2))
@@ -423,15 +424,16 @@
               '(t 3)))
 
         ;; A takeover file keyed by wl_output name, as an older build
-        ;; wrote it: river keeps those names across a WM swap, so the
-        ;; output workspaces and the trees still restore
+        ;; wrote it, with no output in its window entries: river keeps
+        ;; those names across a WM swap, so each window returns to the
+        ;; output whose tree holds it, and the output workspaces and
+        ;; the trees still restore
         (fresh-wm)
         (let* ((hdmi (head :num-hdmi "HDMI-A-1" 0 59))
                (dvi (head :num-dvi "DVI-D-1" 1920 60))
                (firefox (new-window :num-ff "firefox-id" 3))
                (kitty (new-window :num-kitty "kitty-id" 4)))
           (setf *selected-output* hdmi
-                (window-output kitty) dvi
                 *takeover-state*
                 (list :outputs '((59 . 2) (60 . 3))
                       :windows '(("firefox-id" :workspace 2 :number 1)
@@ -443,6 +445,10 @@
             (restore-takeover-placement firefox)
             (restore-takeover-placement kitty)
             (apply-takeover-trees))
+          (ok "a file keyed by wl_output name returns each window to its output"
+              (list (eq (window-output firefox) hdmi)
+                    (eq (window-output kitty) dvi))
+              '(t t))
           (ok "a file keyed by wl_output name restores each output's workspace"
               (list (gethash hdmi *output-workspace*)
                     (gethash dvi *output-workspace*))
@@ -956,7 +962,51 @@
                     '(nil "61"))
                 (deliver proxy :position 1280 0)
                 (ok "an output with its geometry takes its head's name"
-                    (output-connector-name out) "Virtual-2")))))
+                    (output-connector-name out) "Virtual-2")))
+
+            ;; A detach while an output matches no head records its
+            ;; wl_output name as an integer, never as a connector name.
+            ;; River keeps that name across the swap, so the window,
+            ;; the output's workspace and its tree return to that
+            ;; output even after the head is named and while another
+            ;; output is current
+            (dolist (manager '(:test-output-manager nil))
+              (boot-wm)
+              (let ((*output-manager* manager)
+                    (*takeover-state-path*
+                      #P"/tmp/rhizome-test-takeover-unnamed.sexp"))
+                (let ((*standard-output* (make-broadcast-stream)))
+                  (let ((out (arrive-output 0 1280 800))
+                        (win (arrive-window "term-a")))
+                    (setf (window-output win) out
+                          (gethash win *window-workspace*) 2
+                          (gethash out *output-workspace*) 2)
+                    (frame-push-window win (frame-tree-for out 2))
+                    (ignore-errors (delete-file *takeover-state-path*))
+                    (write-takeover-state)
+                    (load-takeover-state)))
+                (ok "an unnamed output is saved under its wl_output name"
+                    (list (getf (entry "term-a") :output)
+                          (mapcar #'car (getf *takeover-state* :outputs))
+                          (mapcar #'caar (getf *takeover-state* :trees)))
+                    '(59 (59) (59)))
+                (boot-wm)
+                (let ((a nil) (v1 nil))
+                  (let ((*standard-output* (make-broadcast-stream)))
+                    (load-takeover-state)
+                    (setf v1 (arrive-output 0 1280 800)
+                          *selected-output* (arrive-output 1280 1024 768)
+                          a (arrive-window "term-a"))
+                    (arrive-heads)
+                    (manage-pass))
+                  (ok "a hot swap returns a window saved under a wl_output name to its output"
+                      (list *takeover-state* (eq (window-output a) v1)
+                            (window-workspace a)
+                            (gethash v1 *output-workspace*)
+                            (tree-windows v1 2))
+                      (list nil t 2 2 (list a))))
+                (setf *takeover-state* nil)
+                (ignore-errors (delete-file *takeover-state-path*))))))
         (ignore-errors (delete-file *takeover-state-path*))
         (ignore-errors
           (delete-file #P"/tmp/rhizome-test-window-state.sexp"))))

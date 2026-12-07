@@ -61,13 +61,23 @@ are not worth serializing)."
                  (and (frame-windows frame) t))))
     (and tree (walk tree))))
 
+(defun takeover-output-name (output)
+  "The key a takeover file records OUTPUT under: its connector name,
+or its wl_output name, kept an integer, when OUTPUT matches no head.
+River keeps wl_output names across a WM swap, so FIND-SAVED-OUTPUT
+finds OUTPUT by it; the integer holds for one river session only and
+never matches a connector name. NIL when OUTPUT is NIL."
+  (when output
+    (or (output-head-name output)
+        (output-wl-output-name output))))
+
 (defun takeover-window-entry (win)
   "WIN's takeover entry, keyed by its stable identifier. :output is
-the connector name of WIN's output, or NIL. :fullscreen is true when
-WIN is fullscreen."
+the key TAKEOVER-OUTPUT-NAME records WIN's output under.
+:fullscreen is true when WIN is fullscreen."
   (cons (window-identifier win)
         (list :workspace (window-workspace win)
-              :output (window-output-connector-name win)
+              :output (takeover-output-name (window-output win))
               :fullscreen (window-fullscreen-p win)
               :float (window-floating-p win)
               :float-x (window-float-x win)
@@ -85,8 +95,9 @@ geometry and trees are live values."
           (list
             :outputs
             (loop for out in (all-outputs-sorted)
-                  collect (cons (output-connector-name out)
-                                (gethash out *output-workspace*)))
+                  for name = (takeover-output-name out)
+                  when name
+                    collect (cons name (gethash out *output-workspace*)))
             :windows
             (loop for win in (all-windows)
                   when (window-identifier win)
@@ -96,14 +107,15 @@ geometry and trees are live values."
               (and f (window-identifier f)))
             :trees
             (loop for out in (all-outputs-sorted)
-                  append (loop for ws from 1 to (workspace-count out)
-                                for tree = (ignore-errors
-                                             (frame-tree-for out ws))
-                                when (and tree
-                                          (frame-tree-has-windows tree))
-                                  collect (cons (cons (output-connector-name out)
-                                                      ws)
-                                                (frame-tree-to-sexp tree)))))))
+                  for name = (takeover-output-name out)
+                  when name
+                    append (loop for ws from 1 to (workspace-count out)
+                                 for tree = (ignore-errors
+                                              (frame-tree-for out ws))
+                                 when (and tree
+                                           (frame-tree-has-windows tree))
+                                   collect (cons (cons name ws)
+                                                 (frame-tree-to-sexp tree)))))))
     (handler-case
         (let ((path (takeover-state-path)))
           (ensure-directories-exist path)
@@ -168,6 +180,26 @@ integer KEY is a wl_output global name, as older files record it
       (find-output-by-wl-name key)
       (find-output-by-connector key)))
 
+(defun takeover-tree-numbers (sexp)
+  "The window numbers a dumped frame tree SEXP holds, in frame order."
+  (if (eq (first sexp) :frame)
+      (copy-list (cddr sexp))
+      (append (takeover-tree-numbers (fourth sexp))
+              (takeover-tree-numbers (fifth sexp)))))
+
+(defun takeover-entry-output (entry)
+  "The output key takeover ENTRY was saved under: its :output, or, for
+an entry with none, as older files write them, the key of the saved
+tree that holds its :number. NIL when neither names one."
+  (or (getf entry :output)
+      (let ((number (getf entry :number)))
+        (and number
+             (car (car (find-if (lambda (tree-entry)
+                                  (member number
+                                          (takeover-tree-numbers
+                                           (cdr tree-entry))))
+                                (getf *takeover-state* :trees))))))))
+
 (defun takeover-restore-output-workspaces ()
   "Boot-time: put every output back on the workspace it was
 showing, before the first layout renders. Missing outputs (a
@@ -181,11 +213,18 @@ monitor unplugged mid-swap) are skipped."
           (format t "~&; Rhizome: takeover: output ~A → workspace ~D~%"
                   (car pair) (cdr pair)))))))
 
-(defun on-saved-connector-p (win saved)
-  "True when WIN's output carries the connector name SAVED, case
-ignored as in FIND-OUTPUT-BY-CONNECTOR."
-  (let ((now (window-output-connector-name win)))
-    (and (stringp saved) now (string-equal now saved) t)))
+(defun restore-takeover-output (win key)
+  "Put WIN on the output takeover KEY names (FIND-SAVED-OUTPUT), as
+RESTORE-WINDOW-OUTPUT does for a connector name. Return the output
+WIN ends on."
+  (let ((output (find-saved-output key)))
+    (restore-window-output win (and output (output-connector-name output)))))
+
+(defun on-saved-output-p (win key)
+  "True when WIN is on the output takeover KEY names
+(FIND-SAVED-OUTPUT); a connector name compares without case."
+  (let ((output (find-saved-output key)))
+    (and output (eq output (window-output win)) t)))
 
 (defun takeover-float-keeps-position-p (entry output)
   "True when takeover ENTRY carries a saved float position that belongs
@@ -194,7 +233,7 @@ rectangle lies on OUTPUT."
   (let ((x (getf entry :float-x))
         (y (getf entry :float-y)))
     (and x y output
-         (or (eq output (find-output-by-connector (getf entry :output)))
+         (or (eq output (find-saved-output (takeover-entry-output entry)))
              (let ((cx (+ x (floor (or (getf entry :float-width) 0) 2)))
                    (cy (+ y (floor (or (getf entry :float-height) 0) 2))))
                (and (<= (output-x output) cx)
@@ -218,20 +257,20 @@ NIL or WIN's float size is unknown."
 the remembered placements and config rules (the live session
 arrangement wins over both). Applies workspace, floating
 geometry, minimized state, and fullscreen. The recorded output wins
-when it is registered; see RESTORE-WINDOW-OUTPUT. A float with a saved
-position keeps it and skips first placement when it lands on the
-output the position belongs to (TAKEOVER-FLOAT-KEEPS-POSITION-P);
+when it is registered; see RESTORE-TAKEOVER-OUTPUT. A float with a
+saved position keeps it and skips first placement when it lands on
+the output the position belongs to (TAKEOVER-FLOAT-KEEPS-POSITION-P);
 otherwise it is centred on the output it lands on and placed as a new
-float, as is one without a saved position. WIN takes no autofocus on map: the focus saved in the
-takeover state stands. Logs the saved connector name, marked pending
-while WIN is not yet on that output."
+float, as is one without a saved position. WIN takes no autofocus on
+map: the focus saved in the takeover state stands. Logs the saved
+output, marked pending while WIN is not yet on it."
   (when (and *takeover-state* (window-identifier win))
     (let* ((entry (cdr (assoc (window-identifier win)
                                (getf *takeover-state* :windows)
                                :test #'equal))))
       (when entry
         (handler-case
-            (progn
+            (let ((saved (takeover-entry-output entry)))
               ;; APPLY-TAKEOVER-TREES restores the saved focus; an
               ;; autofocus on map would take it once WIN shows
               (when (eq *pending-autofocus* win)
@@ -242,7 +281,7 @@ while WIN is not yet on that output."
               ;; Stamp the output so the manage pass adopts the
               ;; window onto its remembered output and workspace,
               ;; not the current ones
-              (restore-window-output win (getf entry :output))
+              (restore-takeover-output win saved)
               (when (and (integerp (getf entry :workspace))
                          (<= 1 (getf entry :workspace)))
                 (assign-window-workspace
@@ -265,26 +304,23 @@ while WIN is not yet on that output."
                        (remhash win *float-centre-pending*))
                       ((and (getf entry :float-x) (getf entry :float-y))
                        ;; The saved position belongs to another output:
-                       ;; centre WIN on its own until first placement,
-                       ;; so no render moves it to the output under
-                       ;; the saved position
+                       ;; centre WIN on the output it landed on until
+                       ;; first placement, so no render moves it to
+                       ;; the output under the saved position
                        (centre-float-on-output win (window-output win))
                        (setf (gethash win *float-centre-pending*) t))))
               ;; Fullscreen only once WIN is on its recorded output;
               ;; APPLY-TAKEOVER-TREES requests it for the rest
               (when (and (getf entry :fullscreen)
                          (not (window-fullscreen-p win))
-                         (on-saved-connector-p win (getf entry :output)))
+                         (on-saved-output-p win saved))
                 (queue-fullscreen-request win t))
               (request-manage-dirty)
-              (let ((now (window-output-connector-name win))
-                    (saved (getf entry :output)))
-                (format t "~&; Rhizome: takeover: ~A → output ~A~:[~; (pending)~] workspace ~A~%"
-                        (window-identifier win)
-                        (if (stringp saved) saved now)
-                        (and (stringp saved)
-                             (not (on-saved-connector-p win saved)))
-                        (getf entry :workspace))))
+              (format t "~&; Rhizome: takeover: ~A → output ~A~:[~; (pending)~] workspace ~A~%"
+                      (window-identifier win)
+                      (or saved (window-output-connector-name win))
+                      (and saved (not (on-saved-output-p win saved)))
+                      (getf entry :workspace)))
           (error (e)
             (format t "~&; Rhizome: takeover placement failed: ~A~%" e)))))))
 
@@ -395,18 +431,19 @@ options, such as the :user mark, carry through unchanged."
                (nthcdr 5 sexp)))))
 
 (defun settle-takeover-window (win entry)
-  "Put WIN, restored from takeover ENTRY, on its saved output now that
-connector names are known, and fit its saved workspace to the output
-it ends on: the per-screen count there, not the count of the output
-it arrived on. WIN leaves the frame it holds when its workspace
-changes. A float that moves here onto the output its saved position
-belongs to takes that position. Return true when WIN ends on its saved
-output."
-  (let ((saved (getf entry :output))
+  "Put WIN, restored from takeover ENTRY, on its saved output once the
+takeover settles, and fit its saved workspace to the output it ends
+on: the per-screen count there, not the count of the output it
+arrived on. When the saved output is still unresolved, because its
+head is gone or the wait ran out before the head was named, WIN keeps
+its output. WIN leaves the frame it holds when its workspace changes.
+A float that moves here onto the output its saved position belongs to
+takes that position. Return true when WIN ends on its saved output."
+  (let ((saved (takeover-entry-output entry))
         (workspace (getf entry :workspace))
         (before (window-output win)))
     (when saved
-      (restore-window-output win saved))
+      (restore-takeover-output win saved))
     (let ((output (window-output win)))
       (when (and output (integerp workspace) (<= 1 workspace))
         (let ((fitted (fit-saved-workspace workspace output)))
@@ -419,14 +456,17 @@ output."
         (setf (window-float-x win) (getf entry :float-x)
               (window-float-y win) (getf entry :float-y))
         (remhash win *float-centre-pending*))
-      (and output (eq output (find-output-by-connector saved))))))
+      (on-saved-output-p win saved))))
 
 (defun apply-takeover-trees ()
-  "The settled moment: rebuild every workspace's frame tree, request
-fullscreen for each recorded fullscreen window not yet fullscreen that
-is back on its recorded output, and restore focus, then consume the takeover state. When the saved focused
-window did not return, or none was saved, the window
-WORKSPACE-FOCUS-TARGET names for the current output takes focus."
+  "The settled moment: rebuild every workspace's frame tree and restore
+focus, then consume the takeover state. A recorded fullscreen window
+back on its recorded output, and not yet fullscreen, gets a
+fullscreen request; one that settles elsewhere, because its head is
+gone or was still unnamed when the wait ran out, stays windowed. When
+the saved focused window did not return, or none was saved, the
+window WORKSPACE-FOCUS-TARGET names for the current output takes
+focus."
   (when *takeover-state*
     ;; Heads named at boot may not have been known yet; by now they are
     (takeover-restore-output-workspaces)
