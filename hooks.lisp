@@ -18,7 +18,8 @@
 ;;;   :window-restored     (win)  ; restore-window: the menu's Restore or
 ;;;                               ; Move to workspace, a move to another
 ;;;                               ; workspace or output, a window rule,
-;;;                               ; or a remembered placement
+;;;                               ; a remembered placement, a scratchpad
+;;;                               ; show, or a launch into a frame
 ;;;   :focus-changed       (win)
 ;;;   :layout-changed      (output layout-name)
 ;;;   :workspace-changed  (workspace output)  ; 1-based, as the Lisp API;
