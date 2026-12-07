@@ -651,8 +651,9 @@ only between entries; an entry wider than ROOM takes a line of its own."
 
 (defun show-which-key (title map seconds)
   "Show WHICH-KEY-TEXT for TITLE and MAP for SECONDS. A help message
-that moves to an output of another width is set out again for the new
-width (see *MESSAGE-TEXT-BUILDER*)."
+that moves to an output of another width, or whose output changes
+size, is set out again for the new width (see
+*MESSAGE-TEXT-BUILDER*)."
   (show-message (which-key-text title map) seconds)
   (setf *message-text-builder*
         (lambda (room) (which-key-text title map room))))

@@ -491,6 +491,44 @@ area appears whole within one of LINES."
         (check (exit-prefix-mode)))
       (clear-message)
 
+      ;; --- A mode change on the message's output ---
+
+      (reset-outputs)
+      (let ((out (make-output :resized 49 1920)))
+        (setf *wl-output-proxies* '((:wl-resized . 49)))
+        (select out)
+        (clear-message)
+        (check (show-message *long-line* 60))
+        (setf (output-width out) 400)
+        (check (message-drain))
+        (let ((size (message-size)))
+          (ok "a message narrows when a mode change narrows its output"
+              (and size (< 0 (first size) 400))
+              t)
+          (ok "every line of a message narrowed by a mode change fits its window"
+              (and size (fits-window-p (check (draw-message)) (first size)))
+              t)
+          (ok "a message resized by a mode change keeps its window"
+              (requests-under "rhizome-message")
+              1)))
+      (clear-message)
+
+      (reset-outputs)
+      (let ((out (make-output :shortened 50 1920 1080)))
+        (setf *wl-output-proxies* '((:wl-shortened . 50)))
+        (select out)
+        (clear-message)
+        (check (show-message (format nil "~{line ~D~^~%~}"
+                                     (loop for i from 1 to 30 collect i))
+                             60))
+        (setf (output-height out) 200)
+        (check (message-drain))
+        (let ((size (message-size)))
+          (ok "a message shortens when a mode change shortens its output"
+              (and size (<= (+ (second size) 60 (* 2 *message-output-margin*)) 200))
+              t)))
+      (clear-message)
+
       ;; --- A wl_output global going away ---
 
       (reset-outputs)
