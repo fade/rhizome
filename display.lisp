@@ -255,37 +255,46 @@ as log lines. A problem is logged once while it persists.")
           (display-heads)))
 
 (defun display-parse-mode (string)
-  "Parse \"WxH\" or \"WxH@HZ\". Return (values width height hz), HZ
-rounded to an integer or NIL when absent; NIL when STRING is
-malformed."
+  "Parse \"WxH\" or \"WxH@HZ\", HZ such as 60 or 59.94. Return (values
+width height refresh), REFRESH in millihertz rounded to an integer, or
+NIL when absent; NIL when STRING is malformed."
   (when (stringp string)
-    (ppcre:register-groups-bind ((#'parse-integer width height) hz)
-        ("^\\s*(\\d+)x(\\d+)(?:@(\\d+(?:\\.\\d*)?))?\\s*$" string)
+    (ppcre:register-groups-bind ((#'parse-integer width height) hz fraction)
+        ("^\\s*(\\d+)x(\\d+)(?:@(\\d+)(?:\\.(\\d*))?)?\\s*$" string)
       (values width height
-              (and hz (round (let ((*read-eval* nil))
-                               (read-from-string hz))))))))
+              (and hz
+                   (round (* 1000
+                             (+ (parse-integer hz)
+                                (if (plusp (length fraction))
+                                    (/ (parse-integer fraction)
+                                       (expt 10 (length fraction)))
+                                    0)))))))))
 
 (defun display-find-mode (state string)
-  "The mode of head STATE named by STRING (see DISPLAY-PARSE-MODE),
-the highest refresh when several match, or NIL."
-  (multiple-value-bind (width height hz) (display-parse-mode string)
+  "The mode of head STATE named by STRING (see DISPLAY-PARSE-MODE), or
+NIL. With a refresh, the mode whose refresh is closest to it, within
+0.5 Hz; without one, the highest refresh."
+  (multiple-value-bind (width height refresh) (display-parse-mode string)
     (when width
-      (let ((matches
-              (remove-if-not
-               (lambda (mode)
-                 (let ((info (gethash mode *display-modes*)))
-                   (and info
-                        (eql (getf info :width) width)
-                        (eql (getf info :height) height)
-                        (or (null hz)
-                            (and (getf info :refresh)
-                                 (= hz (round (getf info :refresh) 1000)))))))
-               (getf state :modes))))
-        (first (sort matches #'>
-                     :key (lambda (mode)
-                            (or (getf (gethash mode *display-modes*)
-                                      :refresh)
-                                0))))))))
+      (flet ((refresh-of (mode)
+               (or (getf (gethash mode *display-modes*) :refresh) 0)))
+        (let ((matches
+                (remove-if-not
+                 (lambda (mode)
+                   (let ((info (gethash mode *display-modes*)))
+                     (and info
+                          (eql (getf info :width) width)
+                          (eql (getf info :height) height)
+                          (or (null refresh)
+                              (and (getf info :refresh)
+                                   (<= (abs (- (getf info :refresh) refresh))
+                                       500))))))
+                 (getf state :modes))))
+          (first (if refresh
+                     (sort matches #'<
+                           :key (lambda (mode)
+                                  (abs (- (refresh-of mode) refresh))))
+                     (sort matches #'> :key #'refresh-of))))))))
 
 (defun display-layout-key= (a b)
   "Whether layout keys A and B name the same head: STRING-EQUAL for

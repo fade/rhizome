@@ -470,6 +470,30 @@
                    :key #'second :test #'string=))
            '(:mode "HDMI-A-1" 1920 1080))
 
+      ;; A fractional refresh picks the closest mode, not a rounded one
+      (reset)
+      (let* ((m60 (mode 1920 1080 60))
+             (m5994 (mode 1920 1080 2997/50))
+             (m50 (mode 1920 1080 50))
+             (state (gethash (head "HDMI-A-1" "Samsung Electric Company SyncMaster"
+                                   (list m60 m5994 m50) m60 0 0)
+                             *display-heads*)))
+        (flet ((refresh (string)
+                 (let ((mode (display-find-mode state string)))
+                   (and mode (getf (gethash mode *display-modes*) :refresh)))))
+          (try "@59.94 picks the 59.940 Hz mode over 60.000 Hz"
+               (lambda () (refresh "1920x1080@59.94"))
+               59940)
+          (try "@60 picks the 60.000 Hz mode over 59.940 Hz"
+               (lambda () (refresh "1920x1080@60"))
+               60000)
+          (try "no refresh picks the highest"
+               (lambda () (refresh "1920x1080"))
+               60000)
+          (try "a refresh no mode is near picks nothing"
+               (lambda () (refresh "1920x1080@75"))
+               nil)))
+
       ;; Invalid values never reach the compositor: a zero or negative
       ;; scale is a protocol error that ends the connection
       (dolist (bad '(0 -1 0.003 "2"))
