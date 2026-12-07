@@ -312,15 +312,19 @@ cut, and *MESSAGE-CUT-MARKER* takes the last line."
 is on another, with the same text, level, and expiry. A window the
 compositor closed opens again once the current output differs from the
 one it was on. The message serial is unchanged: the message on screen
-is the same one."
+is the same one. An error is logged and hides the message."
   (let ((state *message-state*))
     (when (and (hash-table-p state)
                *compositor* *shm* *layer-shell*)
-      (let ((wl-output (layer-surface-output)))
-        (unless (eq wl-output (gethash :wl-output state))
-          (message-show-surface (gethash :text state (or *last-message* ""))
-                                *message-level*
-                                *message-expiry*))))))
+      (handler-case
+          (let ((wl-output (layer-surface-output)))
+            (unless (eq wl-output (gethash :wl-output state))
+              (message-show-surface (gethash :text state (or *last-message* ""))
+                                    *message-level*
+                                    *message-expiry*)))
+        (error (e)
+          (format t "~&; Rhizome: error moving message: ~A~%" e)
+          (message-hide))))))
 
 (defun message-drain ()
   "Hide the message when its expiry passes, else move it to the current

@@ -436,6 +436,34 @@ area appears whole within one of LINES."
               nil)))
       (clear-message)
 
+      ;; --- An error while a message moves ---
+
+      (reset-outputs)
+      (let ((create (symbol-function 'wl:wl-compositor.create-surface)))
+        (select (make-output :left 41 2560))
+        (let ((right (make-output :right 42 1920)))
+          (setf *wl-output-proxies* '((:wl-right . 42) (:wl-left . 41)))
+          (clear-message)
+          (check (show-message "moving" 30))
+          (select right))
+        (setf (symbol-function 'wl:wl-compositor.create-surface)
+              (lambda (&rest a)
+                (declare (ignore a))
+                (error "create-surface refused in test")))
+        (let ((log (check (with-output-to-string (*standard-output*)
+                            (message-drain)))))
+          (setf (symbol-function 'wl:wl-compositor.create-surface) create)
+          (ok "an error while a message moves returns from the drain"
+              (stringp log)
+              t)
+          (ok "an error while a message moves hides the message"
+              *message-state*
+              nil)
+          (ok "an error while a message moves is logged"
+              (and (stringp log) (search "create-surface refused in test" log) t)
+              t)))
+      (clear-message)
+
       ;; --- A wl_output global going away ---
 
       (reset-outputs)
