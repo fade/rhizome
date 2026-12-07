@@ -690,8 +690,7 @@
                    (display-manager-event :done 1))
                  (manage-pass ()
                    ;; The takeover step of on-manage-sequence
-                   (when (and *takeover-state* (takeover-settled-p))
-                     (apply-takeover-trees)))
+                   (takeover-manage-pass))
                  (connector (win)
                    (output-connector-name (window-output win)))
                  (boot-wm ()
@@ -732,7 +731,13 @@
                        (list a b v1 v2 log)))))
           (let ((*window-state-path*
                   #P"/tmp/rhizome-test-window-state-boot.sexp")
-                (*window-state* (make-hash-table :test 'equal)))
+                (*window-state* (make-hash-table :test 'equal))
+                ;; Bound as at a real boot: the manager's heads may
+                ;; still be on the way
+                (*output-manager* :test-output-manager)
+                ;; Pass-counting checks must not depend on how long a
+                ;; pass takes
+                (*output-name-wait-seconds* 3600))
             ;; Windows, then outputs, then heads and done
             (destructuring-bind (a b v1 v2 log) (takeover-boot nil)
               (ok "windows before outputs before heads: each window returns to its own output"
@@ -825,6 +830,112 @@
                                      log)
                              t))
                   '(t t)))
+
+            ;; With no output manager no head is ever named: the
+            ;; takeover settles at the first pass
+            (boot-wm)
+            (two-window-takeover)
+            (let ((passes 0)
+                  (*output-manager* nil))
+              (let ((*standard-output* (make-broadcast-stream)))
+                (arrive-output 0 1280 800)
+                (arrive-output 1280 1024 768)
+                (arrive-window "term-a")
+                (arrive-window "term-b")
+                (loop while (and *takeover-state* (< passes 100))
+                      do (incf passes) (manage-pass)))
+              (ok "with no output manager the takeover does not wait for connector names"
+                  passes 1))
+
+            ;; The manager's heads and done follow the first manage
+            ;; pass: the done requests the pass that applies the
+            ;; waiting takeover
+            (boot-wm)
+            (two-window-takeover)
+            (let ((a nil) (b nil) (v1 nil) (v2 nil))
+              (let ((*standard-output* (make-broadcast-stream)))
+                (setf v1 (arrive-output 0 1280 800)
+                      v2 (arrive-output 1280 1024 768)
+                      a (arrive-window "term-a")
+                      b (arrive-window "term-b"))
+                (manage-pass)
+                (setf calls nil)
+                (let ((*wm-proxy* :test-wm-proxy))
+                  (arrive-heads))
+                ;; A manage pass runs only when one was requested
+                (when (assoc 'request-manage-dirty calls)
+                  (manage-pass)))
+              (ok "the output manager's done requests the pass that applies a waiting takeover"
+                  (list *takeover-state* (tree-windows v1 1) (tree-windows v2 1))
+                  (list nil (list a) (list b))))
+
+            ;; Heads never arrive and the session stays idle: before
+            ;; the wait time the main loop requests nothing; past it,
+            ;; it requests a manage pass, and that pass settles the
+            ;; takeover
+            (boot-wm)
+            (two-window-takeover)
+            (let ((*standard-output* (make-broadcast-stream)))
+              (arrive-output 0 1280 800)
+              (arrive-output 1280 1024 768)
+              (arrive-window "term-a")
+              (arrive-window "term-b")
+              (manage-pass))
+            (ok "a takeover waiting on connector names holds after one pass"
+                (and *takeover-state* t) t)
+            (setf calls nil)
+            (let ((*wm-proxy* :test-wm-proxy)
+                  (*pending-manage* nil))
+              (takeover-wait-drain)
+              (ok "before the wait time an idle loop requests no manage pass"
+                  (and (assoc 'request-manage-dirty calls) t) nil))
+            (let ((*output-name-wait-seconds* 0)
+                  (*wm-proxy* :test-wm-proxy)
+                  (*pending-manage* t))
+              (takeover-wait-drain)
+              (ok "with a manage pass pending the loop requests no other"
+                  (and (assoc 'request-manage-dirty calls) t) nil))
+            (let ((*output-name-wait-seconds* 0)
+                  (*wm-proxy* :test-wm-proxy)
+                  (*pending-manage* nil))
+              (ok "past the wait time an idle loop requests a manage pass"
+                  (ignore-errors
+                    (takeover-wait-drain)
+                    (and (assoc 'request-manage-dirty calls) t))
+                  t)
+              (let ((log (with-output-to-string (*standard-output*)
+                           (manage-pass))))
+                (ok "past the wait time the next pass settles the takeover"
+                    *takeover-state* nil)
+                (ok "a takeover settled by the wait time says time ran out"
+                    (and (search "outputs unresolved when time ran out" log)
+                         t)
+                    t))
+              (setf calls nil)
+              (takeover-wait-drain)
+              (ok "with no takeover waiting the loop requests no manage pass"
+                  (and (assoc 'request-manage-dirty calls) t) nil))
+
+            ;; A takeover that fails to apply is given up, not retried:
+            ;; its state is consumed and the loop requests no pass for it
+            (boot-wm)
+            (setf *takeover-state*
+                  (list :windows (list (list "term-a" :workspace 1 :number 1
+                                             :output "Virtual-1"))
+                        :trees (list (cons 5 '(:frame (:rect 0 0 1280 800) 1)))))
+            (let ((*standard-output* (make-broadcast-stream)))
+              (arrive-output 0 1280 800)
+              (arrive-window "term-a")
+              (ignore-errors (manage-pass)))
+            (setf calls nil)
+            (let ((*output-name-wait-seconds* 0)
+                  (*wm-proxy* :test-wm-proxy)
+                  (*pending-manage* nil))
+              (takeover-wait-drain)
+              (ok "a takeover that fails to apply is consumed, and the loop requests no pass for it"
+                  (list *takeover-state*
+                        (and (assoc 'request-manage-dirty calls) t))
+                  '(nil nil)))
 
             ;; An output whose geometry has not arrived matches no head;
             ;; its default 0,0 must not borrow Virtual-1's name

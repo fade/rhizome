@@ -550,9 +550,7 @@ the remaining steps still run."
   ;; re-registered (or enough passes passed — windows closed during
   ;; the gap never return), rebuild the frame trees and focus
   (with-sequence-step ("manage" "takeover")
-    (when (and (boundp '*takeover-state*) *takeover-state*)
-      (when (takeover-settled-p)
-        (apply-takeover-trees)))))
+    (takeover-manage-pass)))
 
 ;;; --- Render sequence --
 
@@ -946,6 +944,7 @@ and the event when it was read."
                (message-drain)
                (prompt-drain)
                (prefix-drain)
+               (takeover-wait-drain)
                (if (and *wm-proxy* (animations-running-p))
                    ;; Animating: start a frame at most once per
                    ;; interval, measured from the previous frame's

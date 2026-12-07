@@ -37,6 +37,18 @@ settle — bounds the wait when some windows never return.")
 restore gives up on it. Bounds the wait when the output manager never
 names a head.")
 
+(defparameter *output-name-wait-seconds* 2
+  "Seconds after the first manage pass of a takeover that restore waits
+for windows to re-register and for connector names. Each wait also
+ends on a pass count, whichever comes first: more than 5 passes for
+windows (TAKEOVER-SETTLED-P), *OUTPUT-NAME-PASS-LIMIT* for connector
+names. An idle session runs no manage passes, so the main loop
+requests one once this time is up (TAKEOVER-WAIT-DRAIN).")
+
+(defvar *takeover-wait-start* nil
+  "Internal real time of the first manage pass of the takeover now
+waiting, or NIL before that pass.")
+
 ;;; --- Writing (the outgoing WM, at detach) ---
 
 (defun frame-tree-has-windows (tree)
@@ -115,7 +127,8 @@ geometry and trees are live values."
   "Read the takeover file at boot. Missing or unreadable means a
 fresh boot (or a crash) — normal behavior, no takeover."
   (setf *takeover-state* nil
-        *takeover-manage-passes* 0)
+        *takeover-manage-passes* 0
+        *takeover-wait-start* nil)
   (handler-case
       (when (probe-file (takeover-state-path))
         (with-open-file (s (takeover-state-path))
@@ -130,7 +143,8 @@ fresh boot (or a crash) — normal behavior, no takeover."
   "Forget the takeover entirely — applied, or too old to matter.
 The file is deleted so a later fresh boot sees nothing."
   (setf *takeover-state* nil
-        *takeover-manage-passes* 0)
+        *takeover-manage-passes* 0
+        *takeover-wait-start* nil)
   (ignore-errors (delete-file (takeover-state-path))))
 
 (defun saved-outputs-awaited-p ()
@@ -291,23 +305,34 @@ duplicates. Non-string names from older files are ignored."
                 names)
      :test #'equal :from-end t)))
 
+(defun takeover-wait-expired-p ()
+  "True once *OUTPUT-NAME-WAIT-SECONDS* have passed since the first
+manage pass of the takeover now waiting."
+  (and *takeover-wait-start*
+       (>= (- (get-internal-real-time) *takeover-wait-start*)
+           (* *output-name-wait-seconds* internal-time-units-per-second))))
+
 (defun takeover-settled-p ()
   "Whether the takeover can be applied: every takeover window has
 re-registered (or more than 5 manage passes went by; windows closed
 during the gap never return), and every output the state names
 resolves by connector name. An output that does not resolve is waited
-for while connector names are not yet known, for at most
-*OUTPUT-NAME-PASS-LIMIT* passes. Settling with an output unresolved
-logs its connector name."
-  (incf *takeover-manage-passes*)
+for while an output manager is bound and connector names are not yet
+known, for at most *OUTPUT-NAME-PASS-LIMIT* passes. Either wait ends
+once *OUTPUT-NAME-WAIT-SECONDS* have passed since the first pass.
+Settling with an output unresolved logs its connector name."
+  (when (= (incf *takeover-manage-passes*) 1)
+    (setf *takeover-wait-start* (get-internal-real-time)))
   (let ((ids (loop for pair in (getf *takeover-state* :windows)
-                   collect (car pair))))
+                   collect (car pair)))
+        (expired (takeover-wait-expired-p)))
     ;; 5 passes is enough: phantom IDs (stale files, test
     ;; windows that no longer exist) will never re-register, and
     ;; 30 passes of waiting on them meant stale state lingered
     ;; across WM restarts — placing windows on the wrong
     ;; workspace (the 2026-11-04 MOD+D bug)
     (when (or (> *takeover-manage-passes* 5)
+              expired
               (every (lambda (id)
                        (find id (loop for w being the hash-values of *windows*
                                       when (window-identifier w)
@@ -316,14 +341,40 @@ logs its connector name."
                      ids))
       (let ((unresolved (takeover-unresolved-connectors)))
         (cond ((null unresolved) t)
-              ((not (output-names-pending-p))
+              ;; With no output manager no head is ever named
+              ((or (null *output-manager*) (not (output-names-pending-p)))
                (format t "~&; Rhizome: takeover: no output ~{~A~^, ~}~%"
                        unresolved)
                t)
-              ((> *takeover-manage-passes* *output-name-pass-limit*)
-               (format t "~&; Rhizome: takeover: outputs unresolved after ~D passes: ~{~A~^, ~}~%"
-                       (1- *takeover-manage-passes*) unresolved)
+              ((or expired
+                   (> *takeover-manage-passes* *output-name-pass-limit*))
+               (format t "~&; Rhizome: takeover: outputs unresolved ~:[after ~D passes~;when time ran out~*~]: ~{~A~^, ~}~%"
+                       expired (1- *takeover-manage-passes*) unresolved)
                t))))))
+
+(defun takeover-manage-pass ()
+  "The takeover step of a manage pass: apply the waiting takeover once
+it has settled (TAKEOVER-SETTLED-P). An error abandons the takeover:
+it is logged and the state consumed, so no later pass retries it. A
+manage pass is then requested for the windows already placed."
+  (when *takeover-state*
+    (handler-case
+        (when (takeover-settled-p)
+          (apply-takeover-trees))
+      (error (e)
+        (format t "~&; Rhizome: takeover abandoned: ~A~%" e)
+        (consume-takeover-state)
+        (request-manage-dirty)))))
+
+(defun takeover-wait-drain ()
+  "Request a manage pass when a takeover is still unapplied past
+*OUTPUT-NAME-WAIT-SECONDS* and none is pending, so an idle session
+still settles it. Called once per main-loop iteration."
+  (when (and *takeover-state*
+             *wm-proxy*
+             (not *pending-manage*)
+             (takeover-wait-expired-p))
+    (request-manage-dirty)))
 
 (defun translate-tree-numbers (sexp number-map)
   "Rewrite a dump sexp's window numbers through NUMBER-MAP
