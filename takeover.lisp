@@ -324,7 +324,9 @@ changes."
 (defun apply-takeover-trees ()
   "The settled moment: rebuild every workspace's frame tree, request
 fullscreen for each recorded fullscreen window not yet fullscreen, and
-restore focus, then consume the takeover state."
+restore focus, then consume the takeover state. When the saved focused
+window did not return, or none was saved, the window
+WORKSPACE-FOCUS-TARGET names for the current output takes focus."
   (when *takeover-state*
     ;; Heads named at boot may not have been known yet; by now they are
     (takeover-restore-output-workspaces)
@@ -365,16 +367,23 @@ restore focus, then consume the takeover state."
               (error (e)
                 (format t "~&; Rhizome: takeover tree restore failed: ~A~%"
                         e))))))
-      ;; Focus the remembered window, if it returned
-      (let ((focused-id (getf *takeover-state* :focused)))
-        (let ((win (find focused-id
-                         (loop for w being the hash-values of *windows*
-                               when (window-identifier w)
-                                 collect w)
-                         :key #'window-identifier :test #'equal)))
-          (when win
-            (dolist (seat (all-seats))
-              (focus-window win seat)))))
+      ;; Focus the remembered window, if it returned; else the window
+      ;; a workspace switch would focus on the current output. Restored
+      ;; windows take no autofocus, so without this nothing has focus
+      (let* ((focused-id (getf *takeover-state* :focused))
+             (win (or (and focused-id
+                           (find focused-id
+                                 (loop for w being the hash-values of *windows*
+                                       when (window-identifier w)
+                                         collect w)
+                                 :key #'window-identifier :test #'equal))
+                      (let ((output (current-output)))
+                        (and output
+                             (workspace-focus-target
+                              output (current-workspace output)))))))
+        (when win
+          (dolist (seat (all-seats))
+            (focus-window win seat))))
       (request-manage-dirty)
       (consume-takeover-state)
       (format t "~&; Rhizome: takeover complete~%"))))
