@@ -772,21 +772,42 @@ run SENDER's hooks on it. Record each step in *dispatch-context*."
           (getf *dispatch-context* :event) (first event))
     (wl::%dispatch-event sender event)))
 
+(defun destroyed-proxy-dropper ()
+  "Return wayflan's destroyed-proxy class and the function that drops an
+event sent to one, as two values, or NIL and NIL when the loaded
+wayflan lacks either. Both are looked up at run time: an older wayflan
+has no drop path, and dispatch-events then falls back to
+dispatch-message."
+  (let* ((package (find-package '#:xyz.shunter.wayflan.client))
+         (class-name (and package (find-symbol "WL-DESTROYED-PROXY" package)))
+         (class (and class-name (find-class class-name nil)))
+         (drop (and package (find-symbol "%DROP-EVENT" package))))
+    (if (and class drop (fboundp drop))
+        (values class drop)
+        (values nil nil))))
+
 (defun dispatch-events (display)
-  "Read and dispatch DISPLAY's next event and any others already
-waiting, as wl-display-dispatch-event does, through dispatch-message.
-Return the number of events dispatched. An error ends the batch; the
-events still waiting are read on the next call."
+  "Read DISPLAY's next event and any others already waiting, and pass
+each to dispatch-message unless it was sent to a destroyed proxy: drop
+that event and close its fds, as wl-display-dispatch-event does, or
+pass it on when wayflan has no drop path. Return the number of events
+handled. Clear *dispatch-context* after each event. An error ends the
+batch; the events still waiting are read on the next call."
   (setf *dispatch-context* nil)
-  (do ((events 0 (1+ events)))
-      ((and (plusp events)
-            (not (wl:wl-display-listen display)))
-       events)
-    (xyz.shunter.wayflan.wire:with-incoming-message
-        ((wl::%wl-display-socket display) sender-id opcode buffer)
-      (setf *dispatch-context*
-            (list :step :read :object :unknown :id sender-id :opcode opcode))
-      (dispatch-message (wl::%find-proxy! display sender-id) opcode buffer))))
+  (multiple-value-bind (destroyed-class drop) (destroyed-proxy-dropper)
+    (do ((events 0 (1+ events)))
+        ((and (plusp events)
+              (not (wl:wl-display-listen display)))
+         events)
+      (xyz.shunter.wayflan.wire:with-incoming-message
+          ((wl::%wl-display-socket display) sender-id opcode buffer)
+        (setf *dispatch-context*
+              (list :step :read :object :unknown :id sender-id :opcode opcode))
+        (let ((sender (wl::%find-proxy! display sender-id)))
+          (if (and destroyed-class (typep sender destroyed-class))
+              (funcall drop sender opcode buffer)
+              (dispatch-message sender opcode buffer))))
+      (setf *dispatch-context* nil))))
 
 (defun report-dispatch-error (condition)
   "Log CONDITION, signalled by event dispatch, with the message context
