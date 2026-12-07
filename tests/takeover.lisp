@@ -422,6 +422,35 @@
               (list (eq (window-output gone) hdmi) (window-workspace gone))
               '(t 3)))
 
+        ;; A takeover file keyed by wl_output name, as an older build
+        ;; wrote it: river keeps those names across a WM swap, so the
+        ;; output workspaces and the trees still restore
+        (fresh-wm)
+        (let* ((hdmi (head :num-hdmi "HDMI-A-1" 0 59))
+               (dvi (head :num-dvi "DVI-D-1" 1920 60))
+               (firefox (new-window :num-ff "firefox-id" 3))
+               (kitty (new-window :num-kitty "kitty-id" 4)))
+          (setf *selected-output* hdmi
+                (window-output kitty) dvi
+                *takeover-state*
+                (list :outputs '((59 . 2) (60 . 3))
+                      :windows '(("firefox-id" :workspace 2 :number 1)
+                                 ("kitty-id" :workspace 3 :number 2))
+                      :trees '(((59 . 2) . (:frame (:rect 0 0 1920 1080) 1))
+                               ((60 . 3) . (:frame (:rect 0 0 1920 1080) 2)))))
+          (let ((*standard-output* (make-broadcast-stream)))
+            (takeover-restore-output-workspaces)
+            (restore-takeover-placement firefox)
+            (restore-takeover-placement kitty)
+            (apply-takeover-trees))
+          (ok "a file keyed by wl_output name restores each output's workspace"
+              (list (gethash hdmi *output-workspace*)
+                    (gethash dvi *output-workspace*))
+              '(2 3))
+          (ok "a file keyed by wl_output name restores each tree"
+              (list (tree-windows hdmi 2) (tree-windows dvi 3))
+              (list (list firefox) (list kitty))))
+
         ;; Fullscreen across a takeover: kitty fullscreen on DVI, the
         ;; head that registers second, firefox windowed on HDMI
         (let ((*takeover-state-path*

@@ -140,11 +140,19 @@ waiting on connector names."
 
 (defun find-output-by-wl-name (name)
   "The output whose wl_output global name is NAME, or NIL. The name
-holds for the life of one river session only; saved state uses
-FIND-OUTPUT-BY-CONNECTOR."
+holds for the life of one river session only."
   (find name (loop for out being the hash-values of *outputs*
                    collect out)
         :key #'output-wl-output-name :test #'equal))
+
+(defun find-saved-output (key)
+  "The registered output a takeover :outputs or :trees KEY names, or
+NIL. A string KEY is a connector name (FIND-OUTPUT-BY-CONNECTOR). An
+integer KEY is a wl_output global name, as older files record it
+(FIND-OUTPUT-BY-WL-NAME); river keeps those names across a WM swap."
+  (if (integerp key)
+      (find-output-by-wl-name key)
+      (find-output-by-connector key)))
 
 (defun takeover-restore-output-workspaces ()
   "Boot-time: put every output back on the workspace it was
@@ -152,7 +160,7 @@ showing, before the first layout renders. Missing outputs (a
 monitor unplugged mid-swap) are skipped."
   (when *takeover-state*
     (dolist (pair (getf *takeover-state* :outputs))
-      (let ((out (find-output-by-connector (car pair))))
+      (let ((out (find-saved-output (car pair))))
         (when (and out (integerp (cdr pair)) (<= 1 (cdr pair)))
           (setf (gethash out *output-workspace*)
                 (fit-saved-workspace (cdr pair) out))
@@ -341,7 +349,7 @@ restore focus, then consume the takeover state."
                        (window-number win)))
       (dolist (tree-entry (getf *takeover-state* :trees))
         (let* ((key (car tree-entry))
-               (out (find-output-by-connector (car key)))
+               (out (find-saved-output (car key)))
                (ws (cdr key)))
           (unless out
             (format t "~&; Rhizome: takeover tree skipped: no output ~A~%"
