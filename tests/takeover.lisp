@@ -765,7 +765,8 @@
 
             ;; A head with more workspaces than the global count, the
             ;; head that registers second: a window saved on its
-            ;; workspace 7 returns there, inside its tree
+            ;; workspace 7 returns there, inside its tree, and no
+            ;; clamp is logged while the head is still unnamed
             (let ((*standard-output* (make-broadcast-stream)))
               (configure '(:workspaces (:screens (("Virtual-2" :count 9))))))
             (boot-wm)
@@ -779,19 +780,21 @@
                                            '(:frame (:rect 0 0 1280 800) 1))
                                      (cons (cons "Virtual-2" 7)
                                            '(:frame (:rect 0 0 1024 768) 2)))))
-            (let ((b nil) (v2 nil))
-              (let ((*standard-output* (make-broadcast-stream)))
-                (arrive-output 0 1280 800)
-                (setf v2 (arrive-output 1280 1024 768))
-                (arrive-window "term-a")
-                (setf b (arrive-window "term-b"))
-                (manage-pass)
-                (arrive-heads)
-                (manage-pass))
+            (let* ((b nil) (v2 nil)
+                   (log (with-output-to-string (*standard-output*)
+                          (arrive-output 0 1280 800)
+                          (setf v2 (arrive-output 1280 1024 768))
+                          (arrive-window "term-a")
+                          (setf b (arrive-window "term-b"))
+                          (manage-pass)
+                          (arrive-heads)
+                          (manage-pass))))
               (ok "a window saved past the global count returns to its workspace and tree"
                   (list (eq (window-output b) v2) (window-workspace b)
                         (tree-windows v2 7))
-                  (list t 7 (list b))))
+                  (list t 7 (list b)))
+              (ok "no workspace clamp is logged before the heads are named"
+                  (search "saved workspace 7 is past" log) nil))
             (let ((*standard-output* (make-broadcast-stream)))
               (configure '(:workspaces (:screens nil))))
 

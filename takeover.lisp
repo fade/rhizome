@@ -285,8 +285,12 @@ output, marked pending while WIN is not yet on it."
               (when (and (integerp (getf entry :workspace))
                          (<= 1 (getf entry :workspace)))
                 (assign-window-workspace
-                  win (fit-saved-workspace (getf entry :workspace)
-                                           (window-output win))))
+                  win (fit-saved-workspace
+                       (getf entry :workspace) (window-output win)
+                       ;; While heads are unnamed, settle fits it
+                       ;; again and logs any clamp that still applies
+                       (not (and *output-manager*
+                                 (output-names-pending-p))))))
               (when (getf entry :minimized)
                 (setf (window-minimized-p win) t))
               (when (getf entry :float)
