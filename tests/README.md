@@ -76,7 +76,9 @@ stubbed river requests. Run with:
   the window wraps so every line drawn fits inside it; on a short
   output the text is cut and a marker takes the last line; the
   which-key help for the default keymap fits the window on a wide and
-  a narrow output without splitting an entry between lines.
+  a narrow output without splitting an entry between lines. A
+  wl_output whose registry global goes away is released and no
+  longer bound, so no popup names it.
 - `focus-log.lisp` - the [focus] log. Each line carries a UTC stamp
   with milliseconds. One line is written per focus change (from, to,
   cause), per focus_window or clear_focus sent, and per dropped
