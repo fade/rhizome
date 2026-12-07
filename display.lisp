@@ -246,7 +246,7 @@ DISPLAY-HEAD-SET returns it. NIL before the first done.")
 logged, in spec order.")
 
 (defvar *display-layout-notes* nil
-  "The layout problems logged by the last DISPLAY-NOTE-LAYOUT-PROBLEMS,
+  "The layout problems recorded by the last DISPLAY-NOTE-LAYOUT-PROBLEMS,
 as log lines. A problem is logged once while it persists.")
 
 (defun display-head-set ()
@@ -392,20 +392,20 @@ whole."
                     (let ((scale (display-layout-scale value)))
                       (if scale
                           (setf clean (list* scale option clean))
-                          (push (format nil "~S :scale ~S ignored: not a real number of at least 1/256"
+                          (push (format nil "~S :scale ~S ignored: not a real number from 1/256 to 2147483647/256"
                                         key value)
                                 notes))))
                    (:position
                     (if (display-layout-position-p value)
                         (setf clean (list* value option clean))
-                        (push (format nil "~S :position ~S ignored: not a list of two integers"
+                        (push (format nil "~S :position ~S ignored: not a list of two 32-bit integers"
                                       key value)
                               notes)))
                    (t (setf clean (list* value option clean)))))
         (values (nreverse clean) (nreverse notes)))))
 
 (defun display-note-layout-problems (notes)
-  "Log each line in NOTES that the previous call did not log, and
+  "Log each line in NOTES that the previous call did not record, and
 record NOTES for the next call."
   (dolist (note notes)
     (unless (member note *display-layout-notes* :test #'string=)
@@ -423,14 +423,17 @@ A spec whose head is absent, or whose relation names an absent head,
 is left out, as is a spec skipped for a cause listed below. The head
 of a spec left out keeps its position. A head no spec names keeps its
 position unless a placed head, or the enabled head of a spec left
-out, would overlap it; such heads follow the placed specs in the result, each to
-the right of every other head and top-aligned with the placed ones,
-in name order. A head a relation places against is never moved. An
-invalid :scale or :position is ignored (see
+out, would overlap it; such heads follow the placed specs in the
+result, each to the right of every other head and top-aligned with
+the placed ones, in connector order. A head a relation places against
+is never moved. An invalid :scale or :position is ignored (see
 DISPLAY-LAYOUT-CLEAN-OPTIONS). The second value lists one log line
-per problem found: an invalid option, and a spec left out because its
-head is disabled or taken by another spec, or because its relation
-target is disabled, unplaced, or part of a cycle."
+per problem found: an invalid option, or a spec skipped because
+  its head is disabled
+  its head is taken by another spec
+  its relation target is disabled
+  its relation target is not placed
+  its relation targets form a cycle"
   (let* ((all-states states)
          (states (remove-if-not (lambda (state) (getf state :enabled))
                                 states))
@@ -632,7 +635,8 @@ target is disabled, unplaced, or part of a cycle."
                                 occupied)))
                       unnamed)))
         ;; An unnamed head the layout would overlap goes to the right of
-        ;; every other head, top-aligned with the layout, in name order
+        ;; every other head, top-aligned with the layout, in connector
+        ;; order
         (when movers
           (let ((x (reduce #'max
                            (append occupied

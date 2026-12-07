@@ -293,9 +293,10 @@ heads are known and some output matches none of them
 *WORKSPACE-COUNTS-DEFERRED* and return NIL. An output moved by a
 layout into the place of one of a different size matches no head
 until both its new position and its head's arrive, and a fit in that
-gap would apply the global :count to a screen with its own. The fit
-waits through at most *WORKSPACE-FIT-WAIT-LIMIT* done events, then
-runs with the names still pending and logs one line."
+gap would apply the global :count to a screen with its own. Each done
+event with names still missing counts; on the
+*WORKSPACE-FIT-WAIT-LIMIT*th, the third by default, the fit runs
+anyway and logs one line."
   (let ((pending (and (display-heads) (output-names-pending-p))))
     (when (and pending done)
       (incf *workspace-fit-dones-waited*)

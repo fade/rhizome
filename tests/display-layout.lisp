@@ -541,7 +541,7 @@
         (ghost)
         (try "an invalid :scale is logged"
              #'problem-lines
-             '("; Rhizome: display layout: \"DVI-D-1\" :scale 0 ignored: not a real number of at least 1/256"))
+             '("; Rhizome: display layout: \"DVI-D-1\" :scale 0 ignored: not a real number from 1/256 to 2147483647/256"))
         (try "an invalid :scale is logged once"
              #'problem-lines
              '()))

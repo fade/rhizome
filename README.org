@@ -920,10 +920,11 @@ output's current mode, or the =:mode= given, divided by its scale, and
 aligns top edges for left and right, left edges for above and below.
 A =:mode= refresh may carry decimals, such as ="1920x1080@59.94"=, and
 picks the mode whose refresh is closest, within 0.5 Hz. A scale is
-rounded down to a multiple of 1/256, the precision the
-compositor applies, so =1.2= is used as 307/256. A scale below 1/256,
-or a position other than two integers, is logged and ignored.
-Positions are then shifted so the smallest x and y are 0. An output
+rounded down to a multiple of 1/256, the precision the compositor
+applies, so =1.2= is used as 307/256. A scale outside 1/256 to
+2147483647/256 after rounding, the range the compositor's fixed-point
+scale holds, or a position other than two 32-bit integers, is logged
+and ignored. Positions are then shifted so the smallest x and y are 0. An output
 placed against one the layout does not name is placed against that
 output's current position and is not shifted.
 
@@ -950,9 +951,11 @@ answer. An output the layout names that is absent is skipped, and its
 key is logged once:
 =; Rhizome: display layout: no head matches "HDMI-A-9"=. An entry left
 out for another reason is logged once too: its output or relation
-target is disabled, another entry already placed its output, or its
-relations form a cycle. An output the layout does not name keeps its position unless a laid-out output, or an enabled output whose entry is left out, would
-overlap it. Such an output moves to the right of every other output,
+target is disabled, another entry already placed its output, its
+relation target is not placed, or its relations form a cycle. An
+output the layout does not name keeps its position unless a laid-out
+output, or an enabled output whose entry is left out, would overlap
+it. Such an output moves to the right of every other output,
 top-aligned with the laid-out ones, in connector order. An output the
 layout places another against is never moved.
 
