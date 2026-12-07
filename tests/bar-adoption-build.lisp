@@ -1,20 +1,28 @@
 ;;; bar-adoption-build.lisp - a WM adopts a surviving bar only when the
 ;;; bar loaded the same rhizome build. Each bar records its own build
-;;; in a per-pid file under XDG_RUNTIME_DIR. When no surviving bar of
-;;; this display has the WM's build, each one is stopped by pid, with
-;;; one log line naming it, and a fresh bar is launched. A bar belongs
-;;; to this display when the last components of the two WAYLAND_DISPLAY
-;;; values match, unset or empty counting as wayland-0, and never when
-;;; its environment cannot be read. A bar of another display is never
-;;; touched, and no bar is stopped by name. stop-bar stops the adopted
-;;; bar by its pid, and each bar stopped by pid loses its build file.
-;;; The build identity covers every source component and changes with
-;;; file contents.
+;;; in a per-pid file under XDG_RUNTIME_DIR, or under /tmp when that is
+;;; unset or empty, and the WM that launches a bar records the build
+;;; under the new pid at launch, so a successor adopts a bar that is
+;;; still loading. When no surviving bar of this display has the WM's
+;;; build, each one is stopped by pid, with one log line naming it and
+;;; saying whether it has another build or none, and a fresh bar is
+;;; launched. A bar belongs to this display when the bar's environment
+;;; and the WM's resolve to one socket path: an absolute
+;;; WAYLAND_DISPLAY as given, a relative one (unset or empty counting as
+;;; wayland-0) under that process's own XDG_RUNTIME_DIR. It never
+;;; belongs when its environment cannot be read; an environment holding
+;;; non-UTF-8 bytes is still read. A bar of another display is never
+;;; touched, and no bar is stopped by name.
+;;; stop-bar stops the adopted bar by its pid, and each bar stopped by
+;;; pid loses its build file. The build identity covers every source
+;;; component and changes with file contents.
 ;;;
 ;;; Stubbed here, so no real bar process is started or stopped:
 ;;;   - pgrep, kill, and pkill (uiop:run-program);
-;;;   - launch, liveness, terminate, and wait (uiop process calls);
+;;;   - launch, pid, liveness, terminate, and wait (uiop process calls);
 ;;;   - the environment reader and the build reader.
+;;; The one real child, a sleep holding a non-UTF-8 variable, is this
+;;; test's own, and the test stops it.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -40,6 +48,9 @@
 (defparameter *stub-launches* '()
   "Keyword arguments of each launch-program call, newest first.")
 
+(defparameter *stub-launch-pid* nil
+  "The pid the next stubbed launch reports, or NIL for none.")
+
 (defun stub-run-program (command &rest keys)
   (declare (ignore keys))
   (cond ((equal (first command) "pgrep")
@@ -53,9 +64,15 @@
         (t "")))
 
 (defun stub-launch-program (command &rest keys)
+  "Record KEYS; return a fake process: a list of :stub-bar-process and
+the pid in *stub-launch-pid*."
   (declare (ignore command))
   (push keys *stub-launches*)
-  :stub-bar-process)
+  (list :stub-bar-process *stub-launch-pid*))
+
+(defun stub-process-info-pid (process)
+  "The pid of a fake process from stub-launch-program."
+  (and (consp process) (second process)))
 
 (let* ((pass 0) (fail 0)
        (own-pid (sb-posix:getpid))
@@ -67,6 +84,7 @@
                         (cons name (and (fboundp name)
                                         (symbol-function name))))
                       '(uiop:run-program uiop:launch-program
+                        uiop:process-info-pid
                         uiop:process-alive-p uiop:terminate-process
                         uiop:wait-process bar-log-path
                         bar-process-environ bar-process-build))))
@@ -94,6 +112,10 @@
                                        :if-exists :supersede)
                  (write-string text s))
                path))
+           (tmp-build-path (pid)
+             ;; The build file of PID with XDG_RUNTIME_DIR unset
+             (format nil "/tmp/rhizome-bar-~D-~D.build"
+                     (sb-posix:getuid) pid))
            (identity-over (paths)
              ;; rhizome-build-identity over PATHS in place of the
              ;; system's source files
@@ -102,13 +124,22 @@
                      (lambda () paths))
                (unwind-protect (try #'rhizome-build-identity)
                  (setf (symbol-function 'rhizome-source-files) real))))
+           (bar-env (pid &optional display)
+             ;; PID's stubbed environment: DISPLAY, when given, as
+             ;; WAYLAND_DISPLAY, and this process's XDG_RUNTIME_DIR
+             (let ((runtime (uiop:getenv "XDG_RUNTIME_DIR")))
+               (list* pid "HOME=/home/test"
+                      (append
+                       (and display
+                            (list (format nil "WAYLAND_DISPLAY=~A" display)))
+                       (and runtime
+                            (list (format nil "XDG_RUNTIME_DIR=~A"
+                                          runtime)))))))
            (run-start-bar (pids builds &optional
                                     (environs
                                      ;; readable, no WAYLAND_DISPLAY:
                                      ;; each bar is on wayland-0
-                                     (mapcar (lambda (pid)
-                                               (list pid "HOME=/home/test"))
-                                             pids)))
+                                     (mapcar #'bar-env pids)))
              ;; Run start-bar against PIDS, BUILDS, and ENVIRONS from a
              ;; clean state; return its log output
              (setf *stub-pgrep-output* (format nil "~{~A~%~}" pids)
@@ -145,6 +176,26 @@
            (ok "the environment reader returns NIL for a process that is gone"
                (try (lambda () (bar-process-environ 999999999)))
                nil)
+           ;; A child of this test whose environment holds the byte
+           ;; #xFF, which is not UTF-8; it is stopped when read
+           (ok "the environment reader reads an environment holding non-UTF-8 bytes"
+               (try (lambda ()
+                      (let ((child (uiop:launch-program
+                                    (list "bash" "-c"
+                                          "export RHIZOME_TEST_BYTES=$'\\xff'; exec sleep 30"))))
+                        (unwind-protect
+                             (let ((pid (uiop:process-info-pid child)))
+                               ;; the variable appears once bash execs sleep
+                               (loop repeat 100
+                                     when (find-if
+                                           (lambda (e)
+                                             (eql 0 (search "RHIZOME_TEST_BYTES=" e)))
+                                           (bar-process-environ pid))
+                                       return t
+                                     do (sleep 0.05)))
+                          (uiop:terminate-process child)
+                          (uiop:wait-process child)))))
+               t)
 
            ;; --- the build identity ---
            (ok "the build identity is a 16-digit hexadecimal string"
@@ -238,15 +289,30 @@
                (try (lambda () (bar-process-build 999999999)))
                nil)
            (set-env "XDG_RUNTIME_DIR" nil)
-           (ok "with no XDG_RUNTIME_DIR there is no build file"
+           (ok "with no XDG_RUNTIME_DIR the build file is under /tmp, named for the user and pid"
+               (try (lambda () (bar-build-path 4242)))
+               (tmp-build-path 4242))
+           (ok "with no XDG_RUNTIME_DIR a bar records and reads its build"
                (try (lambda ()
-                      (list (bar-build-path own-pid)
-                            (bar-process-build own-pid))))
-               '(nil nil))
+                      (record-bar-build)
+                      (bar-process-build own-pid)))
+               *rhizome-build*)
+           (ok "with no XDG_RUNTIME_DIR forgetting a bar's build removes its file"
+               (try (lambda ()
+                      (forget-bar-build)
+                      (probe-file (tmp-build-path own-pid))))
+               nil)
+           (set-env "XDG_RUNTIME_DIR" "")
+           (ok "an empty XDG_RUNTIME_DIR counts as unset"
+               (try (lambda () (bar-build-path 4242)))
+               (tmp-build-path 4242))
            (set-env "XDG_RUNTIME_DIR" saved-runtime)
+           (ignore-errors (delete-file (tmp-build-path own-pid)))
 
            (setf (symbol-function 'uiop:run-program) #'stub-run-program
                  (symbol-function 'uiop:launch-program) #'stub-launch-program
+                 (symbol-function 'uiop:process-info-pid)
+                 #'stub-process-info-pid
                  (symbol-function 'uiop:process-alive-p)
                  (lambda (process) (declare (ignore process)) nil)
                  (symbol-function 'uiop:terminate-process)
@@ -289,12 +355,11 @@
                      *stub-pkills* 0)
                  (ok "a fresh bar replaces a bar of another build"
                      (length *stub-launches*) 1)
-                 (ok "replacing a bar of another build logs its pid"
-                     (mentions-p
-                      log "bar 502 has another build or none, replacing it")
+                 (ok "replacing a bar of another build logs its pid and build"
+                     (mentions-p log "bar 502 has another build, replacing it")
                      t))
 
-               ;; --- no build file: treated as another build ---
+               ;; --- no build file: replaced, and logged as having none ---
                (let ((log (run-start-bar '(503) '())))
                  (ok "a bar with no build is not adopted"
                      *adopted-bar-pid* nil)
@@ -302,10 +367,11 @@
                      *stub-killed* '(503))
                  (ok "a fresh bar replaces a bar with no build"
                      (length *stub-launches*) 1)
-                 (ok "replacing a bar with no build logs its pid"
-                     (mentions-p
-                      log "bar 503 has another build or none, replacing it")
-                     t))
+                 (ok "replacing a bar with no build logs that it has none"
+                     (list (mentions-p
+                            log "bar 503 has no readable build, replacing it")
+                           (mentions-p log "another build"))
+                     '(t nil)))
 
                ;; --- unknown matches nothing, not even unknown ---
                (progv '(*rhizome-build*) '("unknown")
@@ -324,7 +390,47 @@
                  (ok "with no surviving bar nothing is adopted"
                      *adopted-bar-pid* nil)
                  (ok "with no surviving bar no replacement is logged"
-                     (mentions-p log "has another build") nil))
+                     (mentions-p log "replacing") nil))
+
+               ;; --- a bar still loading: its launcher recorded its build ---
+               (set-env "XDG_RUNTIME_DIR" scratch)
+               (setf *stub-launch-pid* 4711)
+               (run-start-bar '() '())
+               (ok "launching a bar records this build under the bar's pid"
+                   (try (lambda ()
+                          (string-trim '(#\Newline)
+                                       (uiop:read-file-string
+                                        (bar-build-path 4711)))))
+                   "build-new")
+               (let ((stub-reader (symbol-function 'bar-process-build)))
+                 (setf (symbol-function 'bar-process-build)
+                       (cdr (assoc 'bar-process-build saved)))
+                 (unwind-protect
+                      (let ((log (run-start-bar '(4711) '())))
+                        (ok "a successor adopts a loading bar its launcher recorded"
+                            (list *adopted-bar-pid* *stub-killed*
+                                  (length *stub-launches*))
+                            '(4711 () 0))
+                        (ok "a successor logs no replacement for a loading bar"
+                            (mentions-p log "replacing") nil))
+                   (setf (symbol-function 'bar-process-build) stub-reader)))
+               ;; The launched bar died before recording its own build:
+               ;; the next launch removes the file its launcher wrote
+               (setf *stub-pgrep-output* ""
+                     *stub-launch-pid* 4712
+                     *adopted-bar-pid* nil
+                     *bar-process* (list :stub-bar-process 4711))
+               (with-output-to-string (*standard-output*)
+                 (try #'start-bar))
+               (ok "relaunching after a launched bar died removes its build file"
+                   (list (and (probe-file (bar-build-path 4711)) t)
+                         (and (probe-file (bar-build-path 4712)) t))
+                   '(nil t))
+               (ignore-errors (delete-file (bar-build-path 4711)))
+               (ignore-errors (delete-file (bar-build-path 4712)))
+               (setf *stub-launch-pid* nil
+                     *bar-process* nil)
+               (set-env "XDG_RUNTIME_DIR" saved-runtime)
 
                ;; --- a matching bar among stale ones is the one adopted ---
                (run-start-bar '(505 506)
@@ -342,14 +448,14 @@
                  (ok "every stale bar is stopped by its pid"
                      (sort (copy-list *stub-killed*) #'<) '(507 508))
                  (ok "each replaced bar has its own log line"
-                     (count-mentions log "has another build or none") 2)
+                     (count-mentions log "has another build, replacing it") 2)
                  (ok "two stale bars are replaced by one fresh bar"
                      (length *stub-launches*) 1))
 
                ;; --- another display's bars are never touched ---
                (set-env "WAYLAND_DISPLAY" "wayland-test")
-               (let ((environs '((601 "WAYLAND_DISPLAY=wayland-test")
-                                 (602 "WAYLAND_DISPLAY=wayland-other"))))
+               (let ((environs (list (bar-env 601 "wayland-test")
+                                     (bar-env 602 "wayland-other"))))
                  (run-start-bar '(601 602)
                                 '((601 . "build-old") (602 . "build-new"))
                                 environs)
@@ -370,7 +476,9 @@
                  (ok "stop-bar clears the adoption"
                      *adopted-bar-pid* nil))
 
-               ;; --- one display, two spellings ---
+               ;; --- one display, two spellings; one name, two displays ---
+               ;; The WM's XDG_RUNTIME_DIR is /run/user/1000 here
+               (set-env "XDG_RUNTIME_DIR" "/run/user/1000")
                (flet ((ours-p (wm-display bar-environ)
                         ;; bar-process-ours-p for a bar with BAR-ENVIRON
                         ;; under a WM whose WAYLAND_DISPLAY is WM-DISPLAY
@@ -379,27 +487,53 @@
                         (try (lambda () (and (bar-process-ours-p 700) t)))))
                  (ok "a bar on wayland-1 is ours under /run/user/1000/wayland-1"
                      (ours-p "/run/user/1000/wayland-1"
-                             '("WAYLAND_DISPLAY=wayland-1"))
+                             '("WAYLAND_DISPLAY=wayland-1"
+                               "XDG_RUNTIME_DIR=/run/user/1000"))
                      t)
                  (ok "a bar on /run/user/1000/wayland-1 is ours under wayland-1"
                      (ours-p "wayland-1"
                              '("WAYLAND_DISPLAY=/run/user/1000/wayland-1"))
                      t)
                  (ok "a bar on wayland-0 is ours with WAYLAND_DISPLAY unset"
-                     (ours-p nil '("WAYLAND_DISPLAY=wayland-0"))
+                     (ours-p nil '("WAYLAND_DISPLAY=wayland-0"
+                                   "XDG_RUNTIME_DIR=/run/user/1000"))
                      t)
                  (ok "a bar with WAYLAND_DISPLAY unset is ours on wayland-0"
-                     (ours-p "wayland-0" '("HOME=/home/test"))
+                     (ours-p "wayland-0" '("HOME=/home/test"
+                                           "XDG_RUNTIME_DIR=/run/user/1000"))
                      t)
                  (ok "an empty WAYLAND_DISPLAY counts as wayland-0"
-                     (ours-p "" '("WAYLAND_DISPLAY=wayland-0"))
+                     (ours-p "" '("WAYLAND_DISPLAY=wayland-0"
+                                  "XDG_RUNTIME_DIR=/run/user/1000"))
+                     t)
+                 (ok "a trailing slash on a runtime dir names the same socket"
+                     (ours-p "wayland-1" '("WAYLAND_DISPLAY=wayland-1"
+                                           "XDG_RUNTIME_DIR=/run/user/1000/"))
                      t)
                  (ok "a bar on another display is not ours"
                      (ours-p "/run/user/1000/wayland-1"
-                             '("WAYLAND_DISPLAY=wayland-2"))
+                             '("WAYLAND_DISPLAY=wayland-2"
+                               "XDG_RUNTIME_DIR=/run/user/1000"))
                      nil)
                  (ok "with WAYLAND_DISPLAY unset a bar on wayland-1 is not ours"
-                     (ours-p nil '("WAYLAND_DISPLAY=wayland-1"))
+                     (ours-p nil '("WAYLAND_DISPLAY=wayland-1"
+                                   "XDG_RUNTIME_DIR=/run/user/1000"))
+                     nil)
+                 (ok "a bar on wayland-0 under another runtime dir is not ours"
+                     (ours-p "wayland-0" '("WAYLAND_DISPLAY=wayland-0"
+                                           "XDG_RUNTIME_DIR=/tmp/nest"))
+                     nil)
+                 (ok "a bar on /tmp/nest/wayland-0 is not ours under wayland-0"
+                     (ours-p "wayland-0" '("WAYLAND_DISPLAY=/tmp/nest/wayland-0"
+                                           "XDG_RUNTIME_DIR=/run/user/1000"))
+                     nil)
+                 (ok "under /tmp/nest/wayland-0 the session's wayland-0 bar is not ours"
+                     (ours-p "/tmp/nest/wayland-0"
+                             '("WAYLAND_DISPLAY=wayland-0"
+                               "XDG_RUNTIME_DIR=/run/user/1000"))
+                     nil)
+                 (ok "a bar on a relative name with no runtime dir is not ours"
+                     (ours-p "wayland-0" '("WAYLAND_DISPLAY=wayland-0"))
                      nil)
                  (ok "a bar whose environment cannot be read is not ours"
                      (ours-p nil nil)
@@ -407,11 +541,24 @@
 
                (set-env "WAYLAND_DISPLAY" "/run/user/1000/wayland-1")
                (run-start-bar '(701) '((701 . "build-new"))
-                              '((701 "WAYLAND_DISPLAY=wayland-1")))
+                              '((701 "WAYLAND_DISPLAY=wayland-1"
+                                 "XDG_RUNTIME_DIR=/run/user/1000")))
                (ok "a same-build bar of this display named the short way is adopted"
                    (list *adopted-bar-pid* *stub-killed*
                          (length *stub-launches*))
                    '(701 () 0))
+
+               ;; A nested WM on /tmp/nest/wayland-0 leaves the live
+               ;; session's wayland-0 bar running
+               (set-env "WAYLAND_DISPLAY" "/tmp/nest/wayland-0")
+               (run-start-bar '(801) '((801 . "build-old"))
+                              '((801 "WAYLAND_DISPLAY=wayland-0"
+                                 "XDG_RUNTIME_DIR=/run/user/1000")))
+               (ok "a nested WM neither adopts nor stops the session's bar"
+                   (list *adopted-bar-pid* *stub-killed*
+                         (length *stub-launches*))
+                   '(nil () 1))
+               (set-env "XDG_RUNTIME_DIR" saved-runtime)
 
                ;; --- stop-bar stops the adopted bar by its own pid ---
                ;; The WM's WAYLAND_DISPLAY changed after the adoption:
@@ -436,7 +583,7 @@
                (set-env "WAYLAND_DISPLAY" "wayland-1")
                (scratch-file "rhizome-bar-703.build" "build-old")
                (run-start-bar '(703) '((703 . "build-old"))
-                              '((703 "WAYLAND_DISPLAY=wayland-1")))
+                              (list (bar-env 703 "wayland-1")))
                (ok "replacing a bar removes its build file"
                    (list *stub-killed*
                          (and (probe-file (bar-build-path 703)) t))
@@ -453,7 +600,7 @@
                    nil)
                (scratch-file "rhizome-bar-705.build" "build-old")
                (setf *stub-pgrep-output* (format nil "705~%")
-                     *stub-environs* '((705 "WAYLAND_DISPLAY=wayland-1"))
+                     *stub-environs* (list (bar-env 705 "wayland-1"))
                      *stub-killed* '()
                      *bar-process* nil
                      *adopted-bar-pid* nil)
@@ -471,7 +618,9 @@
       (set-env "XDG_RUNTIME_DIR" saved-runtime)
       (set-env "WAYLAND_DISPLAY" saved-display)
       (setf *bar-process* nil
-            *adopted-bar-pid* nil)
+            *adopted-bar-pid* nil
+            *stub-launch-pid* nil)
+      (ignore-errors (delete-file (tmp-build-path own-pid)))
       (ignore-errors
         (uiop:delete-directory-tree (pathname (format nil "~A/" scratch))
                                     :validate t))))

@@ -1,10 +1,11 @@
 ;;; Tests pointer routing across per-output bars: a left click acts on
 ;;; the module or workspace cell drawn under the pointer on the bar the
-;;; pointer is over; the hover veil is drawn only on that bar; and
-;;; moving the pointer to another bar over a module of the same name
-;;; counts as a hover change. Two bars render for real into foreign
-;;; buffers; text drawing, surface commits, the snapshot and commands
-;;; are stubbed. No compositor and no bar process.
+;;; pointer is over, and on no other bar's when that bar has none; the
+;;; hover veil is drawn only on that bar; and moving the pointer to
+;;; another bar over a module of the same name counts as a hover
+;;; change. Two bars render for real into foreign buffers; text
+;;; drawing, surface commits, the snapshot and commands are stubbed. No
+;;; compositor and no bar process.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -153,6 +154,22 @@
          (br-click :hdmi-surface (- +br-width+ 2))
          nil)
   (bar-pointer-event :leave (list :hdmi-surface)))
+
+(br-case "a bar with no hitboxes"
+  (br-render)
+  ;; The first bar has not rendered since mapping; the second bar has
+  ;; a workspace cell at X
+  (let ((x (br-cell-x *br-dvi*)))
+    (setf (gethash :hitboxes *br-hdmi*) nil)
+    (br-ok "a left click on a bar with no hitboxes runs nothing"
+           (br-click :hdmi-surface x)
+           nil)
+    (bar-pointer-event :leave (list :hdmi-surface))
+    (br-ok "a left click on a surface that is no bar's runs nothing"
+           (br-click :unknown-surface x)
+           nil)
+    (bar-pointer-event :leave (list :unknown-surface))
+    (br-render)))
 
 ;;; --- The hover veil ---
 

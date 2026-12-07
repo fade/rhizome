@@ -63,13 +63,12 @@ one surface (and one shm buffer) per output.")
   "The per-output bar state whose surface holds the pointer, or NIL.")
 
 (defun bar-pointer-hitboxes ()
-  "The hitboxes of the bar the pointer is over — its own ostate's,
-or any bar's when the surface is unknown (the render loop collects
-hitboxes into each ostate; the old global stopped being populated
-by the per-output rework, which killed clicks and hover)."
-  (or (and *bar-pointer-ostate* (gethash :hitboxes *bar-pointer-ostate*))
-      (loop for o being the hash-values of *bar-output-states*
-              thereis (gethash :hitboxes o))
+  "The hitboxes of the bar the pointer is over: its own ostate's, NIL
+included, so a bar not yet rendered takes no click. With no bar under
+the pointer, *bar-hitboxes*, which the render loop binds per bar and
+leaves NIL outside it; never another bar's."
+  (if *bar-pointer-ostate*
+      (gethash :hitboxes *bar-pointer-ostate*)
       *bar-hitboxes*))
 
 (defparameter *bar-pointer-x* nil
@@ -1843,8 +1842,8 @@ bar body sits (:bar :margin) px from the output's top, left, and right
 edges. The surface is the body padded by bar-glow-pad on every side,
 with the margins and exclusive zone of bar-surface-geometry; unpadded,
 those are the margin and twice the margin plus the height. The
-compositor's configure event maps it. Per output: its own state hash (surface, shm
-buffer, hitboxes), registered in *bar-output-states* and
+compositor's configure event maps it. Per output: its own state hash
+(surface, shm buffer, hitboxes), registered in *bar-output-states* and
 *bar-surface-states*."
   (let* ((ostate (make-hash-table))
          (surface (wl:wl-compositor.create-surface
@@ -2151,49 +2150,55 @@ only when the bar's recorded build equals it, and never when it is
 
 (defun bar-process-environ (pid)
   "The environment of process PID as a list of NAME=VALUE strings,
-from /proc/PID/environ. NIL when that file cannot be read."
+from /proc/PID/environ, decoded as UTF-8 with each byte that is not
+UTF-8 read as #\\?. NIL when that file cannot be read."
   (let ((env (ignore-errors
-               (uiop:read-file-string (format nil "/proc/~A/environ" pid)))))
+               (uiop:read-file-string (format nil "/proc/~A/environ" pid)
+                                      :external-format
+                                      '(:utf-8 :replacement #\?)))))
     (when env
       (remove "" (uiop:split-string env :separator (list (code-char 0)))
               :test #'string=))))
 
 (defun bar-build-path (pid)
   "Native namestring of the file where bar process PID records its
-build: $XDG_RUNTIME_DIR/rhizome-bar-PID.build. NIL when XDG_RUNTIME_DIR
-is unset or empty."
+build: $XDG_RUNTIME_DIR/rhizome-bar-PID.build, or
+/tmp/rhizome-bar-UID-PID.build when XDG_RUNTIME_DIR is unset or empty,
+the same fallback as ipc-socket-path."
   (let ((runtime (uiop:getenv "XDG_RUNTIME_DIR")))
-    (when (plusp (length runtime))
-      (format nil "~A/rhizome-bar-~D.build"
-              (string-right-trim "/" runtime) pid))))
+    (if (plusp (length runtime))
+        (format nil "~A/rhizome-bar-~D.build"
+                (string-right-trim "/" runtime) pid)
+        (format nil "/tmp/rhizome-bar-~D-~D.build"
+                (cffi:foreign-funcall "getuid" :int) pid))))
 
-(defun record-bar-build ()
-  "Write *rhizome-build* to this process's bar build file (see
-bar-build-path), mode 0600, through a temporary file renamed over it.
-Return the path, or NIL when there is no path or the write fails; a
+(defun record-bar-build (&optional (pid (cffi:foreign-funcall "getpid" :int)))
+  "Write *rhizome-build* to the bar build file of PID, this process by
+default (see bar-build-path), mode 0600, through a temporary file
+renamed over it. Return the path, or NIL when the write fails; a
 failure is logged."
-  (let ((path (bar-build-path (cffi:foreign-funcall "getpid" :int))))
-    (when path
-      (handler-case
-          (let ((tmp (concatenate 'string path ".tmp")))
-            (with-open-file (s (uiop:parse-native-namestring tmp)
-                               :direction :output
-                               :if-exists :supersede
-                               :external-format :utf-8)
-              (cffi:foreign-funcall "chmod" :string tmp
-                                            :unsigned-int #o600 :int)
-              (write-string *rhizome-build* s))
-            (unless (zerop (cffi:foreign-funcall "rename" :string tmp
-                                                          :string path :int))
-              (error "cannot rename ~A to ~A" tmp path))
-            path)
-        (error (e)
-          (format t "~&; Rhizome: bar build file not written: ~A~%" e)
-          nil)))))
+  (let ((path (bar-build-path pid)))
+    (handler-case
+        (let ((tmp (concatenate 'string path ".tmp")))
+          (with-open-file (s (uiop:parse-native-namestring tmp)
+                             :direction :output
+                             :if-exists :supersede
+                             :external-format :utf-8)
+            (cffi:foreign-funcall "chmod" :string tmp
+                                          :unsigned-int #o600 :int)
+            (write-string *rhizome-build* s))
+          (unless (zerop (cffi:foreign-funcall "rename" :string tmp
+                                                        :string path :int))
+            (error "cannot rename ~A to ~A" tmp path))
+          path)
+      (error (e)
+        (format t "~&; Rhizome: bar build file not written: ~A~%" e)
+        nil))))
 
-(defun forget-bar-build ()
-  "Delete this process's bar build file, if there is one."
-  (let ((path (bar-build-path (cffi:foreign-funcall "getpid" :int))))
+(defun forget-bar-build (&optional (pid (cffi:foreign-funcall "getpid" :int)))
+  "Delete the bar build file of PID, this process by default, if there
+is one. No-op when PID is NIL."
+  (let ((path (and pid (bar-build-path pid))))
     (when path
       (handler-case (delete-file (uiop:parse-native-namestring path))
         (file-error () nil)))))
@@ -2252,6 +2257,12 @@ working directory in preference to its installed core."
         "--eval" "(ql:quickload :rhizome)"
         "--eval" "(rhizome:run-bar)"))
 
+(defun launched-bar-pid (process)
+  "The pid of PROCESS, a bar launched with uiop:launch-program, or NIL
+when it has none."
+  (let ((pid (ignore-errors (uiop:process-info-pid process))))
+    (and (integerp pid) pid)))
+
 (defun start-bar ()
   "Start the bar as its own process (no-op if one is running or being
 launched). The WM process only. Only bars of this display (see
@@ -2260,7 +2271,8 @@ by name. A surviving bar whose recorded build equals *rhizome-build*
 is adopted, and any extra bars beside it are stopped. When no
 surviving bar has this build, each one is stopped, with one log line
 naming it, and a fresh bar is launched. An unknown build matches
-nothing."
+nothing. The launched bar's build file is written here under its pid,
+so a successor adopts the bar while it still loads."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from start-bar))
   (when *bar-process-mode*
@@ -2282,12 +2294,13 @@ nothing."
         (reap-extra-bars *adopted-bar-pid*)
         (format t "~&; Rhizome: bar adopted (pid ~A)~%" *adopted-bar-pid*)
         (return-from start-bar))
-      ;; PIDS holds only bars whose display name matches this WM's
-      ;; (see bar-process-ours-p): a bar on another display name, or
+      ;; PIDS holds only bars on this WM's display socket (see
+      ;; bar-process-ours-p): a bar on another display, or
       ;; one whose environment cannot be read, is left running
       (dolist (pid pids)
-        (format t "~&; Rhizome: bar ~A has another build or none, replacing it~%"
-                pid)
+        (format t "~&; Rhizome: bar ~A ~:[has no readable build~;~
+                   has another build~], replacing it~%"
+                pid (bar-process-build pid))
         (stop-bar-pid pid)))
     (setf *bar-starting* t)
     (unwind-protect
@@ -2295,11 +2308,21 @@ nothing."
            (ensure-directories-exist (bar-log-path))
            (with-open-file (s (bar-log-path) :direction :output
                               :if-exists :supersede))
+           ;; A launched bar that has since died can leave the build
+           ;; file written for it below
+           (when *bar-process*
+             (forget-bar-build (launched-bar-pid *bar-process*)))
            (setf *bar-process*
                  (uiop:launch-program
                    (bar-launch-argv)
                    :output (bar-log-path)
                    :error-output :output))
+           ;; The bar records its own build only once loaded, about
+           ;; 40 s on; until then this record lets a successor WM
+           ;; adopt it rather than replace it
+           (let ((pid (launched-bar-pid *bar-process*)))
+             (when pid
+               (record-bar-build pid)))
            (format t "~&; Rhizome: bar started~%"))
       (setf *bar-starting* nil))))
 
@@ -2308,7 +2331,7 @@ nothing."
 while that pid is still a bar process (see run-bar-pids), then every
 other bar of this display (see external-bar-pids) by pid, deleting the
 build file of each bar stopped by pid. Any other bar, on another
-display name or with an environment that cannot be read, is left
+display or with an environment that cannot be read, is left
 running. WM process only."
   (unless (and (boundp '*wm-process-mode*) *wm-process-mode*)
     (return-from stop-bar))
@@ -2340,31 +2363,40 @@ adopted instead of launching a fresh one. A WM restart (detach, crash
 recovery) leaves the bar running — the successor adopts it, and the
 ~40-second cold-start black strip (#9) never happens.")
 
-(defun wayland-display-name (value)
-  "The display name in the WAYLAND_DISPLAY value VALUE: its last path
-component, or \"wayland-0\", the display libwayland connects to, when
-VALUE is NIL or empty. A full socket path and a bare name of one
-display give the same name."
-  (if (plusp (length value))
-      (subseq value (1+ (or (position #\/ value :from-end t) -1)))
-      "wayland-0"))
+(defun wayland-socket-path (display runtime-dir)
+  "The socket a Wayland client connects to with WAYLAND_DISPLAY set to
+DISPLAY and XDG_RUNTIME_DIR set to RUNTIME-DIR: DISPLAY itself when it
+is an absolute path, else DISPLAY under RUNTIME-DIR, \"wayland-0\"
+standing in for a NIL or empty DISPLAY. NIL for a relative name when
+RUNTIME-DIR is NIL or empty: libwayland then connects to nothing."
+  (let ((name (if (plusp (length display)) display "wayland-0")))
+    (cond ((char= (char name 0) #\/) name)
+          ((plusp (length runtime-dir))
+           (format nil "~A/~A" (string-right-trim "/" runtime-dir) name))
+          (t nil))))
+
+(defun environ-value (environ name)
+  "The value of NAME in ENVIRON, a list of NAME=VALUE strings, or NIL."
+  (let* ((prefix (concatenate 'string name "="))
+         (entry (find-if (lambda (e) (eql 0 (search prefix e))) environ)))
+    (and entry (subseq entry (length prefix)))))
 
 (defun bar-process-ours-p (pid)
   "Whether the run-bar process PID belongs to THIS rhizome's Wayland
-display: true when the display name of PID's WAYLAND_DISPLAY equals
-that of this process's (see wayland-display-name). A nested instance
-(the dual-output harness) thereby leaves the live session's bar, whose
-cmdline is identical, alone. NIL when PID's environment cannot be
-read."
+display: true when PID's WAYLAND_DISPLAY and XDG_RUNTIME_DIR name the
+same socket as this process's (see wayland-socket-path). A nested
+instance (the dual-output harness) thereby leaves the live session's
+bar, whose cmdline is identical, alone, even when both display names
+are wayland-0. NIL when PID's environment cannot be read, or when
+either socket path cannot be resolved."
   (let ((environ (bar-process-environ pid)))
     (and environ
-         (let ((entry (find-if (lambda (e)
-                                 (eql 0 (search "WAYLAND_DISPLAY=" e)))
-                               environ)))
-           (string= (wayland-display-name (uiop:getenv "WAYLAND_DISPLAY"))
-                    (wayland-display-name
-                     (and entry
-                          (subseq entry (length "WAYLAND_DISPLAY="))))))
+         (let ((ours (wayland-socket-path (uiop:getenv "WAYLAND_DISPLAY")
+                                          (uiop:getenv "XDG_RUNTIME_DIR")))
+               (theirs (wayland-socket-path
+                        (environ-value environ "WAYLAND_DISPLAY")
+                        (environ-value environ "XDG_RUNTIME_DIR"))))
+           (and ours theirs (string= ours theirs)))
          t)))
 
 (defun run-bar-pids ()
