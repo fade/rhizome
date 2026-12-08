@@ -2,17 +2,23 @@
 ;;; with a left click receives the window the menu was opened for. The
 ;;; menu's Restore entry restores a minimized window on both paths.
 ;;; Each Move to workspace entry moves the window to the workspace it
-;;; names. No action runs for a window closed while its menu is open.
+;;; names; a tiled, focused window it moves leaves the frame tree and
+;;; the focus of the workspace shown, and takes both on its new one.
+;;; No action runs for a window closed while its menu is open.
 ;;;
 ;;; Stubbed: the Wayland surface, layer-surface, pointer, and commit
-;;; requests, the menu redraw (no shm buffer is made), and the manage
-;;; and focus requests. The compositor, wl_shm, and layer shell globals
-;;; hold placeholder values.
+;;; requests, the menu redraw (no shm buffer is made), the manage and
+;;; focus requests, and the river requests of the manage and render
+;;; passes. The compositor, wl_shm, and layer shell globals hold
+;;; placeholder values.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
 
 (configure '(:bar (:enabled nil)))
+
+;; Keep switches immediate and the pointer still for the move checks
+(configure '(:animations (:enabled nil) :pointer (:warp-on-switch nil)))
 
 (defvar *menu-layer-proxy* nil
   "The layer surface the newest menu asked for.")
@@ -44,6 +50,21 @@
               reassert-seat-focus))
   (setf (symbol-function fn)
         (lambda (&rest a) (declare (ignore a)) nil)))
+
+;; The manage and render passes run for the move checks: river's
+;; requests are no-ops, and show and hide keep the hidden flag
+(dolist (fn '(set-window-tiled-state make-window-node set-window-borders
+              show-window hide-window message show-message
+              recommend-dimension-bounds set-window-clip-box
+              set-window-position propose-window-dimensions))
+  (let ((fn-sym fn))
+    (setf (symbol-function fn)
+          (lambda (&rest args)
+            (when (and args (typep (first args) 'rhizome-window))
+              (case fn-sym
+                (show-window (setf (window-hidden-p (first args)) nil))
+                (hide-window (setf (window-hidden-p (first args)) t))))
+            nil))))
 
 (defun deliver (proxy &rest event)
   "Deliver EVENT to each of PROXY's hooks."
@@ -99,6 +120,54 @@ liveness check."
   (remhash (window-proxy win) *windows*)
   (remhash win *window-workspace*)
   (remhash win *minimized-windows*))
+
+(defun manage-and-render (output)
+  "Run OUTPUT's manage pass, then its render pass."
+  (apply-layout-for-output output)
+  (setf *pending-focus-requests* nil)
+  (render-layout-for-output output))
+
+(defun make-tiled-pair ()
+  "Tile two windows on workspace 1 of a fresh 1920x1080 output that
+shows workspace 1, the second focused on a fresh seat. Return the
+focused window, the other window, the output, and the seat."
+  (setf *windows* (make-hash-table)
+        *outputs* (make-hash-table)
+        *seats* (make-hash-table)
+        *output-workspace* (make-hash-table)
+        *window-workspace* (make-hash-table)
+        *minimized-windows* (make-hash-table)
+        *frame-trees* (make-hash-table :test 'equal)
+        *current-frames* (make-hash-table :test 'equal)
+        *workspace-last-focus* (make-hash-table :test 'equal)
+        *pending-focus-requests* nil
+        *pending-autofocus* nil
+        *pending-pointer-warps* nil
+        *last-registered-window* nil)
+  (let ((out (make-instance 'rhizome-output :proxy :wma-tile-out
+                                            :width 1920 :height 1080))
+        (seat (make-instance 'rhizome-seat :proxy :wma-tile-seat)))
+    (setf (gethash :wma-tile-out *outputs*) out
+          (gethash :wma-tile-seat *seats*) seat
+          (gethash out *output-workspace*) 1)
+    (flet ((tiled (proxy)
+             (let ((win (make-instance 'rhizome-window :proxy proxy
+                                                       :output out)))
+               (setf (gethash proxy *windows*) win)
+               (assign-window-number win)
+               (assign-window-workspace win 1)
+               win)))
+      (let ((other (tiled :wma-tile-other))
+            (win (tiled :wma-tile-moved)))
+        (manage-and-render out)
+        (focus-window win seat)
+        (values win other out seat)))))
+
+(defun in-workspace-frames-p (win output workspace)
+  "T when a leaf of WORKSPACE's frame tree on OUTPUT lists WIN."
+  (and (some (lambda (leaf) (member win (frame-windows leaf) :test #'eq))
+             (frame-leaves (frame-tree-for output workspace)))
+       t))
 
 (defmacro check (form)
   "FORM's value, or :ERROR when evaluating it signals an error."
@@ -205,7 +274,41 @@ liveness check."
       (forget-window win)
       (check (menu-handle-key 65293))
       (ok "Enter: Move leaves a closed window out of the workspace table"
-          (nth-value 1 (gethash win *window-workspace*)) nil)))
+          (nth-value 1 (gethash win *window-workspace*)) nil))
+
+    ;; --- Move takes a tiled, focused window off the workspace shown ---
+
+    (dolist (n '(2 3))
+      (multiple-value-bind (win other out seat) (make-tiled-pair)
+        (flet ((name (text)
+                 (format nil "Move to workspace ~D: ~A" n text)))
+          (ok (name "the window starts in a frame on workspace 1")
+              (in-workspace-frames-p win out 1) t)
+          (open-menu-for win)
+          (choose-entry (move-label win n))
+          (check (menu-handle-key 65293))
+          (ok (name "the window leaves workspace 1's frame tree")
+              (in-workspace-frames-p win out 1) nil)
+          (ok (name "the view stays on workspace 1")
+              (current-workspace out) 1)
+          (ok (name "the seat's focus passes to the window left behind")
+              (list (eq (seat-focused-window seat) other)
+                    (window-focused-p win))
+              '(t nil))
+          (ok (name "the window becomes the workspace's last focus")
+              (eq (gethash (cons out n) *workspace-last-focus*) win) t)
+          (check (manage-and-render out))
+          (ok (name "workspace 1's next render hides the window")
+              (list (window-hidden-p win) (window-hidden-p other))
+              '(t nil))
+          (check (switch-workspace n out))
+          (check (manage-and-render out))
+          (ok (name "after the switch the window is in a frame there")
+              (in-workspace-frames-p win out n) t)
+          (ok (name "after the switch the window has the seat's focus")
+              (list (eq (seat-focused-window seat) win)
+                    (window-focused-p win))
+              '(t t))))))
 
   (format t "~&=== ~D passed, ~D failed ===~%" pass fail)
   (uiop:quit (if (zerop fail) 0 1)))
