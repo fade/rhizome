@@ -341,6 +341,34 @@ oldest."
             (symbol-function 'dbus-emit-signal) real-emit)
       (test-reset))))
 
+(defun test-replace-after-close ()
+  "A notification that replaces one closed or dismissed since the last
+tick is shown."
+  (flet ((summaries-shown ()
+           (mapcar (lambda (line) (getf (test-show-request line) :summary))
+                   (test-wm-lines))))
+    (test-reset)
+    (notification-notify "app" 0 "First" "" 0 0)
+    (notifications-tick 0)
+    (notification-close 1 +notification-closed-by-call+)
+    (notification-notify "app" 1 "Second" "" 0 0)
+    (notifications-tick 0)
+    (ok "close then replace in one tick shows the replacement"
+        (summaries-shown) '("First" "Second"))
+    (test-reset)
+    (notification-notify "app" 0 "First" "" 0 0)
+    (notifications-tick 0)
+    (notification-signal
+      (make-dbus-message :type +dbus-msg-signal+
+                         :fields `((2 . ,+notify-private-iface+)
+                                   (3 . "Dismiss"))
+                         :body '(1)))
+    (notification-notify "app" 1 "Second" "" 0 0)
+    (notifications-tick 0)
+    (ok "dismiss then replace in one tick shows the replacement"
+        (summaries-shown) '("First" "Second"))
+    (test-reset)))
+
 (defun test-capabilities ()
   (ok "GetCapabilities lists body"
       (multiple-value-list (notification-handle-capabilities nil nil))
@@ -1284,6 +1312,7 @@ window's, with a border that widens as the level rises."
   (test-timeouts)
   (test-expiry-and-lines)
   (test-arrival-limits)
+  (test-replace-after-close)
   (test-capabilities)
   (test-dispatch)
   (test-wire-framing)

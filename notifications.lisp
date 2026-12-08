@@ -75,6 +75,11 @@ notification that stays until it is closed.")
 (defparameter *notification-next-id* 1
   "The id the next new notification gets.")
 
+(defparameter *notification-serial* 0
+  "The :VERSION the last opened or replaced notification got. One
+counter serves every notification, so an (ID . VERSION) pair never
+repeats, even for an id closed and reopened between two ticks.")
+
 (defparameter *notification-max-open* 64
   "Open notifications the server keeps. A new notification past this
 count closes the oldest with reason 1.")
@@ -264,7 +269,7 @@ reason 1."
     ;; a replacement moves to the front: it is the newest content
     (setf *notifications* (remove existing *notifications*))
     (push (list* :id id
-                 :version (if existing (1+ (getf existing :version 0)) 0)
+                 :version (incf *notification-serial*)
                  fields)
           *notifications*)
     (loop while (> (length *notifications*) *notification-max-open*)
