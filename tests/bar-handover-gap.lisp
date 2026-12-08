@@ -2,12 +2,14 @@
 ;;; surface between one window manager stopping and the next one
 ;;; starting, so a bar that opens its surfaces in that gap has each one
 ;;; closed. The bar keeps running, re-opens its surfaces with a
-;;; growing delay, clears the retry once a surface is configured, and
-;;; stops only when no surface has stayed open by the deadline.
+;;; growing delay or as soon as the next window manager's IPC socket
+;;; accepts, clears the retry once a surface is configured, and stops
+;;; only when no surface has stayed open by the deadline.
 ;;;
 ;;; Wayland is stubbed: the layer-surface handler is driven directly,
-;;; bar-open-surface registers a bare per-output state, and the bar's
-;;; clock is a variable the suite steps by hand.
+;;; bar-open-surface registers a bare per-output state, the window
+;;; manager probe returns *bhg-wm-up*, and the bar's clock is a
+;;; variable the suite steps by hand.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -35,6 +37,9 @@
 (defvar *bhg-opened* nil
   "Outputs bar-open-surface was called for, most recent first.")
 
+(defvar *bhg-wm-up* nil
+  "Whether the stubbed window manager IPC socket accepts a connection.")
+
 (defun bhg-register (output)
   "Register a bare per-output state for OUTPUT, as bar-open-surface does."
   (let ((ostate (make-hash-table)))
@@ -49,6 +54,8 @@
         (bhg-register output))
       (symbol-function 'bar-snapshot)
       (lambda () (list :bar-hidden nil))
+      (symbol-function 'bar-wm-socket-accepting-p)
+      (lambda () *bhg-wm-up*)
       (symbol-function 'rwm:zwlr-layer-surface-v1.ack-configure)
       (lambda (&rest args) (declare (ignore args)) nil))
 
@@ -66,6 +73,7 @@ retry under way."
         *config* nil
         *bhg-now* now
         *bhg-opened* nil
+        *bhg-wm-up* nil
         (symbol-value '*bar-clock*) (lambda () *bhg-now*)
         (symbol-value '*bar-surfaceless-since*) nil)
   (let ((state (make-hash-table)))
@@ -165,6 +173,89 @@ retry under way."
     (bhg-tick-at state (+ 2000 (bhg-deadline) 1))
     (bhg-ok "past the deadline with no surface: bar stops"
             *bar-running* nil)))
+
+;;; --- The next window manager's IPC socket accepts: re-open at once ---
+;;;
+;;; The successor binds the layer shell before it opens its IPC socket,
+;;; so a socket that accepts again means new surfaces are allowed.
+
+(bhg-case "window manager back"
+  (let ((state (bhg-reset 3000)))
+    (bhg-register :out-a)
+    (bhg-register :out-b)
+    (bhg-close-all)
+    (bhg-ok "WM socket refusing, 0.3 s after the close: no retry yet"
+            (bhg-tick-at state 30003/10) nil)
+    (setf *bhg-wm-up* t)
+    (bhg-ok "WM socket accepting, 0.6 s after the close: re-opened at once"
+            (bhg-tick-at state 30006/10) '(:out-a :out-b))
+    (bhg-close-all)
+    (setf *bhg-wm-up* nil)
+    (bhg-ok "later refusal, WM socket refusing: no retry yet"
+            (bhg-tick-at state 30010/10) nil)
+    (setf *bhg-wm-up* t)
+    (bhg-ok "later refusal, WM socket accepting again: re-opened at once"
+            (bhg-tick-at state 30014/10) '(:out-a :out-b))))
+
+(bhg-case "window manager socket refusing"
+  (let ((state (bhg-reset 3100)))
+    (bhg-register :out-a)
+    (bhg-register :out-b)
+    (bhg-close-all)
+    (bhg-ok "WM socket refusing, 0.3 s: no retry"
+            (bhg-tick-at state 31003/10) nil)
+    (bhg-ok "WM socket refusing, 0.6 s: no retry"
+            (bhg-tick-at state 31006/10) nil)
+    (bhg-ok "WM socket refusing, 0.9 s: no retry"
+            (bhg-tick-at state 31009/10) nil)
+    (bhg-ok "WM socket refusing, 1 s: re-opened by the backoff"
+            (bhg-tick-at state 3101) '(:out-a :out-b))))
+
+;;; A surface closed while the window manager keeps running (an
+;;; exclusive zone river refuses, say) must not re-open on every probe.
+
+(bhg-case "window manager socket accepting throughout"
+  (let ((state (bhg-reset 3200)))
+    (setf *bhg-wm-up* t)
+    (bhg-register :out-a)
+    (bhg-register :out-b)
+    (bhg-close-all)
+    (bhg-ok "WM never gone, 0.3 s: no retry"
+            (bhg-tick-at state 32003/10) nil)
+    (bhg-ok "WM never gone, 0.6 s: no retry"
+            (bhg-tick-at state 32006/10) nil)
+    (bhg-ok "WM never gone, 1 s: re-opened by the backoff"
+            (bhg-tick-at state 3201) '(:out-a :out-b))))
+
+;;; --- The loop wakes for the retry ---
+
+(bhg-case "loop wait"
+  (let ((state (bhg-reset 4000)))
+    (bhg-register :out-a)
+    (bhg-register :out-b)
+    (bhg-ok "no retry: the loop waits its interval"
+            (bar-loop-wait 1) 1)
+    (bhg-close-all)
+    (setf *bhg-now* 40001/10)
+    (bhg-ok "retry under way: wait at most the 250 ms probe interval"
+            (<= (bar-loop-wait 1) 1/4) t)
+    (bhg-tick-at state 40009/10)
+    (bhg-ok "retry 0.1 s away: wait at most 0.1 s"
+            (<= (bar-loop-wait 1) 1/10) t)
+    (bhg-ok "retry under way, shorter interval: the interval bounds it"
+            (<= (bar-loop-wait 1/20) 1/20) t)))
+
+;;; The startup wait for a configured surface hands over to the tick
+;;; loop once a retry starts, so the first re-open is not held for it.
+
+(bhg-case "startup wait ends on a retry"
+  (let ((state (bhg-reset 5000)))
+    (bhg-register :out-a)
+    (bhg-ok "surface not yet configured: startup still waiting"
+            (bar-startup-settled-p state) nil)
+    (bhg-close-all)
+    (bhg-ok "every surface closed during startup: the wait ends"
+            (bar-startup-settled-p state) t)))
 
 (format t "~&=== ~A passed, ~A failed ===~%" *bhg-pass* *bhg-fail*)
 (uiop:quit (if (zerop *bhg-fail*) 0 1))

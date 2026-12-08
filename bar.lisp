@@ -1595,7 +1595,9 @@ surface's next commit."
 ;;; stopping and the next one starting. A bar that opens its surfaces
 ;;; in that gap has them all closed; it re-opens them with a growing
 ;;; delay until one is configured, and stops when none is by the
-;;; deadline.
+;;; deadline. It also re-opens at once when the window manager's IPC
+;;; socket accepts again after refusing: the next window manager binds
+;;; the layer shell before it opens that socket.
 
 (defparameter *bar-surface-retry-deadline* 120
   "Seconds the bar keeps re-opening its surfaces, counted from the first
@@ -1625,6 +1627,61 @@ is under way. Later closes during the retry leave it unchanged.")
 (defvar *bar-surface-retry-at* 0
   "Time of the next surface re-open while a retry is under way.")
 
+(defparameter *bar-wm-probe-interval* 1/4
+  "Least time, in seconds, between probes of the window manager's IPC
+socket while a surface retry is under way.")
+
+(defvar *bar-wm-probe-at* 0
+  "Time of the next window manager probe while a surface retry is under
+way.")
+
+(defvar *bar-wm-seen-down* nil
+  "True once a probe during the current surface retry found the window
+manager's IPC socket refusing connections.")
+
+(defun bar-wm-socket-accepting-p ()
+  "True when connect() to the window manager's IPC socket (see
+ipc-socket-path) succeeds. The socket is non-blocking and closed at
+once, with nothing sent. NIL on any failure; a stale socket file
+refuses the connection."
+  (ignore-errors
+   (let ((fd (cffi:foreign-funcall "socket" :int 1 ; AF_UNIX
+                                   ;; SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC
+                                   :int (logior 1 #o4000 #o2000000)
+                                   :int 0 :int)))
+     (and (>= fd 0)
+          (unwind-protect
+               (let ((path (ipc-socket-path)))
+                 (cffi:with-foreign-object (addr :uint8 110)
+                   (cffi:foreign-funcall "memset" :pointer addr :int 0
+                                                  :long 110 :pointer)
+                   (setf (cffi:mem-aref addr :uint16 0) 1)
+                   (cffi:with-foreign-string (cpath path)
+                     (loop for i below (min 107 (length path))
+                           do (setf (cffi:mem-aref addr :uint8 (+ 2 i))
+                                    (cffi:mem-aref cpath :uint8 i))))
+                   (zerop (cffi:foreign-funcall "connect" :int fd
+                                                :pointer addr
+                                                :uint 110 :int))))
+            (cffi:foreign-funcall "close" :int fd :int))))))
+
+(defun bar-wm-back-p (now)
+  "Probe the window manager's IPC socket at most once per
+*bar-wm-probe-interval*. True when it accepts after an earlier probe in
+the same surface retry found it refusing, which means the next window
+manager is up; that clears *bar-wm-seen-down*. A socket that accepts
+throughout the retry never returns true, so a surface closed for
+another reason keeps the backoff."
+  (when (>= now *bar-wm-probe-at*)
+    (setf *bar-wm-probe-at* (+ now *bar-wm-probe-interval*))
+    (cond ((not (bar-wm-socket-accepting-p))
+           (setf *bar-wm-seen-down* t)
+           nil)
+          (*bar-wm-seen-down*
+           (format t "~&; Rhizome: bar: window manager back; re-opening~%")
+           (setf *bar-wm-seen-down* nil)
+           t))))
+
 (defun bar-note-surfaceless ()
   "Record that the last surface closed and schedule the next re-open.
 The first close starts the retry at *bar-surface-retry-initial-delay*;
@@ -1638,12 +1695,15 @@ each later one doubles the delay, up to *bar-surface-retry-max-delay*."
            (format t "~&; Rhizome: bar: no surface left; retrying for ~D s~%"
                    *bar-surface-retry-deadline*)
            (setf *bar-surfaceless-since* now
-                 *bar-surface-retry-delay* *bar-surface-retry-initial-delay*)))
+                 *bar-surface-retry-delay* *bar-surface-retry-initial-delay*
+                 *bar-wm-probe-at* now
+                 *bar-wm-seen-down* nil)))
     (setf *bar-surface-retry-at* (+ now *bar-surface-retry-delay*))))
 
 (defun bar-surface-retry-due-p ()
-  "Whether surfaces may be opened now: true with no retry under way or
-once the retry delay has passed. Past *bar-surface-retry-deadline*, set
+  "Whether surfaces may be opened now: true with no retry under way,
+once the retry delay has passed, or when the next window manager is up
+(see bar-wm-back-p). Past *bar-surface-retry-deadline*, set
 *bar-running* NIL and return NIL."
   (let ((now (funcall *bar-clock*)))
     (cond ((null *bar-surfaceless-since*) t)
@@ -1652,7 +1712,28 @@ once the retry delay has passed. Past *bar-surface-retry-deadline*, set
                    *bar-surface-retry-deadline*)
            (setf *bar-surfaceless-since* nil
                  *bar-running* nil))
-          (t (>= now *bar-surface-retry-at*)))))
+          (t (or (>= now *bar-surface-retry-at*)
+                 (bar-wm-back-p now))))))
+
+(defun bar-loop-wait (interval)
+  "Seconds the tick loop sleeps: INTERVAL, or while a surface retry is
+under way, no more than *bar-wm-probe-interval* or the time to the next
+re-open, whichever is least."
+  (if *bar-surfaceless-since*
+      (let ((to-retry (- *bar-surface-retry-at* (funcall *bar-clock*))))
+        (min interval
+             *bar-wm-probe-interval*
+             (if (plusp to-retry) to-retry interval)))
+      interval))
+
+(defun bar-startup-settled-p (state)
+  "True when the startup wait for a configured surface can end: a
+surface is mapped, STATE has no outputs, the bar is stopping, or a
+surface retry is under way and the tick loop must run it."
+  (or (bar-any-mapped-p)
+      (null (gethash :outputs state))
+      (not *bar-running*)
+      (and *bar-surfaceless-since* t)))
 
 (defun bar-layer-surface-handler (state layer-surface event-name args)
   "Handle events on the bar's layer surface."
@@ -2066,9 +2147,7 @@ closes the bar's surface to follow it."
             (bar-adopt-settings state (getf (bar-snapshot) :settings))
             (bar-sync-visibility state)
             (loop for i below 100
-                  until (or (bar-any-mapped-p)
-                            (null (gethash :outputs state))
-                            (not *bar-running*))
+                  until (bar-startup-settled-p state)
                   do (safe-roundtrip display)
                      (sleep 0.05))
             (loop while *bar-running*
@@ -2100,7 +2179,8 @@ closes the bar's surface to follow it."
                      (when (display-connection-lost-p display)
                        (format t "~&; Rhizome: bar: compositor connection lost~%")
                        (return))
-                     (sleep (config-getf '(:bar) :interval :default 0.15)))
+                     (sleep (bar-loop-wait
+                             (config-getf '(:bar) :interval :default 0.15))))
             (dolist (ostate (loop for o being the hash-values
                                      of *bar-output-states* collect o))
               (bar-close-surface ostate))))
