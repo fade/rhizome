@@ -80,7 +80,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              popup-output \
              prefix-help-key \
              compile-clean \
-             window-menu-action
+             window-menu-action \
+             dbus
 
 .PHONY: all build test install docs clean help
 
