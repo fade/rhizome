@@ -239,16 +239,16 @@ usable). No-op at the root."
 ;;; --- Growing a frame into its neighbours ---
 ;;;
 ;;; grow-current-frame absorbs the one frame that shares the current
-;;; frame's whole edge on one side; past 3/4 of the axis it grows to
-;;; the screen edge instead, as grow-current-frame-to-edge does.
-;;; grow-current-frame-to-edge absorbs every frame between that edge
-;;; and the screen edge. The absorbed frames' windows queue behind the
-;;; shown window. Only the subtree under the lowest split holding every
-;;; frame involved is rebuilt: a new split whose rectangle matches an
-;;; old one takes its dividing line and user mark when that line is
-;;; still valid. A frame spanning the whole tree on the growth axis has
-;;; nothing to absorb, so grow-current-frame and
-;;; grow-current-frame-to-edge halve it.
+;;; frame's whole edge on one side; a frame covering more than 3/4 of
+;;; the axis grows to the screen edge instead, as
+;;; grow-current-frame-to-edge does. grow-current-frame-to-edge absorbs
+;;; every frame between that edge and the screen edge. The absorbed
+;;; frames' windows queue behind the shown window. Only the subtree
+;;; under the lowest split holding every frame involved is rebuilt: a
+;;; new split whose rectangle matches an old one takes its dividing line
+;;; and user mark when that line is still valid. A frame spanning the
+;;; whole screen on the growth axis has nothing to absorb, so
+;;; grow-current-frame and grow-current-frame-to-edge halve it.
 
 (defun frame-direction-axes (direction)
   "For DIRECTION, return (values AXIS CROSS SIGN): the axis the frame
@@ -439,8 +439,9 @@ facing edge lies on FRAME's edge."
 window into the half on the DIRECTION side, which becomes the current
 frame. The other half keeps the remaining windows, starting with the
 one queued after the shown window. The split is user-made, so an empty
-half stays. Returns T. Shows a message and returns NIL, changing
-nothing, when FRAME holds no window."
+half stays under the :auto and :never prune policies; under :always
+the next manage pass prunes it. Returns T. Shows a message and returns
+NIL, changing nothing, when FRAME holds no window."
   (let ((shown (frame-current-window frame)))
     (unless shown
       (message "cannot grow ~A: the frame is empty"
@@ -510,15 +511,17 @@ message."
   "Grow the current frame into the frame beside it in DIRECTION (:left
 :right :up :down). The neighbour must share the current frame's whole
 edge on that side; it is removed and its windows queue behind the
-shown window. Past 3/4 of DIRECTION's axis the frame grows to the
-screen edge, as grow-current-frame-to-edge does: a strip under 1/4 of
-the axis is too thin to hold a program. When that growth is refused,
-the frame grows into the neighbour. With no frame that way, a frame
+shown window. A frame covering more than 3/4 of DIRECTION's axis
+grows to the screen edge, as grow-current-frame-to-edge does, since
+the space left on that side is under 1/4 of the axis. When that
+growth is refused, the frame grows into the neighbour. A frame
 spanning the whole screen on DIRECTION's axis splits in half (see
 halve-frame-toward). Returns T. Shows a message and returns NIL,
-changing nothing, when the frame only touches the screen edge, when
-it spans the screen but is empty, when the frames there do not line
-up with the edge, or when the result would form no split tree."
+changing nothing, in these cases:
+- the frame only touches the screen edge;
+- the frame spans the screen but is empty;
+- the frames there do not line up with the edge;
+- the result would form no split tree."
   (let* ((frame (current-frame-for output workspace))
          (root (frame-tree-for output workspace))
          (touching (frames-beyond-edge
@@ -561,9 +564,11 @@ up with the edge, or when the result would form no split tree."
 behind the shown window, nearest frame first. A frame spanning the
 whole screen on DIRECTION's axis splits in half instead (see
 halve-frame-toward). Returns T. Shows a message and returns NIL,
-changing nothing, when the frame only touches that screen edge, when
-a frame in the way extends past the current frame's sides, or when
-the result would form no split tree."
+changing nothing, in these cases:
+- the frame only touches that screen edge;
+- the frame spans the screen but is empty;
+- a frame in the way extends past the current frame's sides;
+- the result would form no split tree."
   (let* ((frame (current-frame-for output workspace))
          (root (frame-tree-for output workspace))
          (in-way (frames-beyond-edge frame (frame-leaves root) direction)))

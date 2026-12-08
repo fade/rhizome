@@ -382,6 +382,18 @@
                 (list t (list (list '(0 0 1680 1080) (list a1 b1))
                               (list '(1680 0 240 1080) (list c1)))))))
         (multiple-value-bind (out wins)
+            (tiled :gf-quarter-shared-edge
+                   '((0 0 1500 1080) (1500 0 420 540) (1500 540 420 540)))
+          (destructuring-bind (a1 b1 c1) wins
+            (focus a1)
+            (ok "over 3/4 with two frames sharing the edge: grows to the edge"
+                (lambda () (list (grow-current-frame out 1 :right)
+                                 (layout out)
+                                 (eq (current-frame-for out 1)
+                                     (window-frame a1))))
+                (list t (list (list '(0 0 1920 1080) (list a1 b1 c1)))
+                      t))))
+        (multiple-value-bind (out wins)
             (tiled :gf-quarter-overhang
                    '((0 0 1500 540) (1500 0 200 540) (0 540 1700 540)
                      (1700 0 220 1080)))
@@ -488,7 +500,7 @@
              (w3 (mk-win :gf-hm-w3 out)))
         (fill-frame r w1 w2 w3)
         (focus w2)
-        (ok "a shown window mid-queue moves; the vacated half resumes after it"
+        (ok "a shown window mid-queue moves; the vacated half shows the window queued after it"
             (lambda () (list (grow-current-frame out 1 :right)
                              (snap (root out))))
             (list t (list :split :horizontal t '(0 0 1920 1080) t t
