@@ -3,8 +3,8 @@
 ;;; starting, so a bar that opens its surfaces in that gap has each one
 ;;; closed. The bar keeps running, re-opens its surfaces with a
 ;;; growing delay or as soon as the next window manager's IPC socket
-;;; accepts, clears the retry once a surface is configured, and stops
-;;; only when no surface has stayed open by the deadline.
+;;; accepts again, clears the retry once a surface is configured, and
+;;; stops only when no surface has stayed open by the deadline.
 ;;;
 ;;; Wayland is stubbed: the layer-surface handler is driven directly,
 ;;; bar-open-surface registers a bare per-output state, the window
@@ -176,8 +176,9 @@ retry under way."
 
 ;;; --- The next window manager's IPC socket accepts: re-open at once ---
 ;;;
-;;; The successor binds the layer shell before it opens its IPC socket,
-;;; so a socket that accepts again means new surfaces are allowed.
+;;; The next window manager binds river_layer_shell_v1 before it opens
+;;; its IPC socket, so a socket that accepts again means new surfaces
+;;; are allowed.
 
 (bhg-case "window manager back"
   (let ((state (bhg-reset 3000)))
@@ -191,10 +192,10 @@ retry under way."
             (bhg-tick-at state 30006/10) '(:out-a :out-b))
     (bhg-close-all)
     (setf *bhg-wm-up* nil)
-    (bhg-ok "later refusal, WM socket refusing: no retry yet"
+    (bhg-ok "river closes again, WM socket refusing: no retry yet"
             (bhg-tick-at state 30010/10) nil)
     (setf *bhg-wm-up* t)
-    (bhg-ok "later refusal, WM socket accepting again: re-opened at once"
+    (bhg-ok "river closes again, WM socket accepting again: re-opened at once"
             (bhg-tick-at state 30014/10) '(:out-a :out-b))))
 
 (bhg-case "window manager socket refusing"
@@ -211,8 +212,9 @@ retry under way."
     (bhg-ok "WM socket refusing, 1 s: re-opened by the backoff"
             (bhg-tick-at state 3101) '(:out-a :out-b))))
 
-;;; A surface closed while the window manager keeps running (an
-;;; exclusive zone river refuses, say) must not re-open on every probe.
+;;; A surface closed while the window manager keeps running must not
+;;; re-open on every probe. River closes such a surface when its
+;;; exclusive zone would leave less than half the output.
 
 (bhg-case "window manager socket accepting throughout"
   (let ((state (bhg-reset 3200)))
