@@ -585,7 +585,9 @@ stubbed river requests. Run with:
 - `window-menu-action.lisp` - a window-menu entry chosen with Enter or
   with a left click runs on the window the menu was opened for, and
   closing the menu still clears that window; the menu's Restore entry
-  restores a minimized window on both paths.
+  restores a minimized window on both paths, and each Move to workspace
+  entry moves the window to the workspace it names. No action runs for a
+  window that closed while its menu was open.
 - `config-merge.lisp` - config merging: two config plists merge key by
   key at any depth, keyword values included, so a group named in an
   override keeps the keys the override leaves out; bar module lists,

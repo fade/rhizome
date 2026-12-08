@@ -1,6 +1,8 @@
 ;;; window-menu-action.lisp: a window-menu action chosen with Enter or
 ;;; with a left click receives the window the menu was opened for. The
 ;;; menu's Restore entry restores a minimized window on both paths.
+;;; Each Move to workspace entry moves the window to the workspace it
+;;; names. No action runs for a window closed while its menu is open.
 ;;;
 ;;; Stubbed: the Wayland surface, layer-surface, pointer, and commit
 ;;; requests, the menu redraw (no shm buffer is made), and the manage
@@ -73,6 +75,31 @@ Return the menu's wl_pointer proxy."
   "An action that pushes the window it receives onto the cons SINK."
   (lambda (w) (push w (car sink))))
 
+(defun make-workspace-window (proxy workspace)
+  "Register a window called PROXY, not minimized, on WORKSPACE."
+  (let ((win (make-minimized-window proxy)))
+    (setf (window-minimized-p win) nil)
+    (assign-window-workspace win workspace)
+    win))
+
+(defun move-label (win n)
+  "The label of the open menu's entry that moves WIN to workspace N."
+  (format nil "Move to workspace ~A" (workspace-label (window-output win) n)))
+
+(defun choose-entry (label)
+  "Hover the open menu's entry named LABEL. Return its index, or NIL."
+  (let ((idx (position label *menu-items* :key #'first :test #'equal)))
+    (setf *menu-hover* (or idx -1))
+    idx))
+
+(defun forget-window (win)
+  "Drop WIN from *WINDOWS*, *WINDOW-WORKSPACE*, and *MINIMIZED-WINDOWS*.
+A subset of the :closed handler's cleanup, enough to fail the menu's
+liveness check."
+  (remhash (window-proxy win) *windows*)
+  (remhash win *window-workspace*)
+  (remhash win *minimized-windows*))
+
 (defmacro check (form)
   "FORM's value, or :ERROR when evaluating it signals an error."
   `(handler-case ,form
@@ -130,7 +157,55 @@ Return the menu's wl_pointer proxy."
       (setf *menu-hover* 0)
       (check (deliver pointer :button 1 0 272 :pressed))
       (ok "click: Restore restores the minimized window"
-          (window-minimized-p win) nil)))
+          (window-minimized-p win) nil))
+
+    ;; --- Move to workspace ---
+
+    (let ((win (make-workspace-window :wma-move-enter 1)))
+      (open-menu-for win)
+      (ok "Enter: the menu offers Move to workspace 2"
+          (and (choose-entry (move-label win 2)) t) t)
+      (check (menu-handle-key 65293))
+      (ok "Enter: Move to workspace 2 puts the window on workspace 2"
+          (window-workspace win) 2))
+
+    (let* ((win (make-workspace-window :wma-move-click 1))
+           (pointer (open-menu-for win)))
+      (ok "click: the menu offers Move to workspace 3"
+          (and (choose-entry (move-label win 3)) t) t)
+      (check (deliver pointer :button 1 0 272 :pressed))
+      (ok "click: Move to workspace 3 puts the window on workspace 3"
+          (window-workspace win) 3))
+
+    ;; --- A window closed while its menu is open ---
+
+    (let* ((win (make-workspace-window :wma-closed-enter 1))
+           (sink (list nil)))
+      (open-menu-for win)
+      (forget-window win)
+      (setf (rest (first *menu-items*)) (recording-action sink)
+            *menu-hover* 0)
+      (check (menu-handle-key 65293))
+      (ok "Enter: no action runs for a window closed while its menu is open"
+          (car sink) nil))
+
+    (let* ((win (make-workspace-window :wma-closed-click 1))
+           (sink (list nil))
+           (pointer (open-menu-for win)))
+      (forget-window win)
+      (setf (rest (first *menu-items*)) (recording-action sink)
+            *menu-hover* 0)
+      (check (deliver pointer :button 1 0 272 :pressed))
+      (ok "click: no action runs for a window closed while its menu is open"
+          (car sink) nil))
+
+    (let ((win (make-workspace-window :wma-closed-move 1)))
+      (open-menu-for win)
+      (choose-entry (move-label win 2))
+      (forget-window win)
+      (check (menu-handle-key 65293))
+      (ok "Enter: Move leaves a closed window out of the workspace table"
+          (nth-value 1 (gethash win *window-workspace*)) nil)))
 
   (format t "~&=== ~D passed, ~D failed ===~%" pass fail)
   (uiop:quit (if (zerop fail) 0 1)))
