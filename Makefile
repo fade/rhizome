@@ -43,7 +43,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              workspace-slide \
              bar-pointer-routing \
              bar-adoption-build \
-             compile-clean
+             compile-clean \
+             rounded-surface
 
 .PHONY: all build test install docs clean help
 
