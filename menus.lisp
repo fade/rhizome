@@ -72,12 +72,15 @@
       (loop with out = (or (and win (window-output win)) (first (all-outputs)))
             for n from 1 to (workspace-count out)
             unless (eql n cur)
-              collect (cons (format nil "Move to workspace ~A"
-                                    (workspace-label out n))
-                            (lambda (w)
-                              (assign-window-workspace w n)
-                              (restore-window w)
-                              (request-manage-dirty)))))))
+              ;; LOOP reuses one binding of N across iterations;
+              ;; each closure needs its own
+              collect (let ((n n))
+                        (cons (format nil "Move to workspace ~A"
+                                      (workspace-label out n))
+                              (lambda (w)
+                                (assign-window-workspace w n)
+                                (restore-window w)
+                                (request-manage-dirty))))))))
 
 ;;; --- Geometry helpers ---
 
@@ -261,7 +264,7 @@ motion (hover) and button (select) events."
                            (let ((action (rest (nth idx *menu-items*)))
                                  (win *menu-window*))
                              (menu-close)
-                             (when action
+                             (when (and action (or (null win) (window-alive-p win)))
                                (funcall action win)))
                            (menu-close))))))
                 (t nil)))
@@ -366,7 +369,8 @@ the hover, Enter selects."
          (let ((action (rest (nth idx *menu-items*)))
                (win *menu-window*))
            (menu-close)
-           (when action (funcall action win))))
+           (when (and action (or (null win) (window-alive-p win)))
+             (funcall action win))))
        t))
     (t nil)))
 
