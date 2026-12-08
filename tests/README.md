@@ -126,14 +126,15 @@ stubbed river requests. Run with:
   into the neighbour that shares its whole edge, sibling or not, or to
   the screen edge across every frame in the way; absorbed windows queue
   behind the shown window and none is lost. A frame over 3/4 of the
-  axis grows to the edge in one press, falling back to one step when
-  that is refused; exactly 3/4 takes one step. A frame spanning the whole
-  screen on the growth axis splits in half, its shown window taking the
-  half on the growth side and the other half keeping the queue. A split
-  neighbour, a taller or wider neighbour, a screen edge the frame only
-  touches, an empty frame with nothing to move, a frame in the way that
-  runs past the frame's sides, and a result no split tree can hold are
-  each refused with a reason and an unchanged tree.
+  axis grows to the edge in one press, even where several frames share
+  that edge, falling back to one step when that is refused; exactly 3/4
+  takes one step. A frame spanning the whole screen on the growth axis
+  splits in half, its shown window taking the half on the growth side
+  and the other half keeping the queue. A split neighbour, a taller or
+  wider neighbour, a screen edge the frame only touches, an empty frame,
+  a frame in the way that runs past the frame's sides, and a result no
+  split tree can hold are each refused with a reason and an unchanged
+  tree.
 
 - `frame-adoption.lisp` - every tiled window stays in a leaf of its
   workspace's tree: the manage pass that splits a frame for a new window
