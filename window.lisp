@@ -396,6 +396,7 @@ Does nothing when WIN is NIL."
          (remhash (window-proxy win) *windows*)
          (remhash win *window-workspace*)
          (remhash win *minimized-windows*)
+         (remhash win *minimize-order*)
          (release-window-number win)
          (release-window-mark win))
 

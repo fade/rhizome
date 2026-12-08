@@ -774,6 +774,12 @@ by setup-default-prefix-bindings, which directs the writes to
   (define-prefix-key 70 (lambda () (toggle-float-focused)) "float/tile window") ; F
   ;; C-t d - go to the last dialog that opened on a hidden workspace
   (define-prefix-key 100 (lambda () (goto-last-dialog)) "go to last dialog") ; d
+  ;; z restores the most recently minimized window; again walks down
+  ;; the minimized stack. Z chooses one from a menu.
+  (define-prefix-key 122 (lambda () (restore-latest-minimized-window))
+                         "restore last minimized window")        ; z
+  (define-prefix-key 90 (lambda () (choose-minimized-window))
+                         "choose a minimized window")            ; Z
   ;; C-t n / C-t p — pull the next/previous hidden window into the
   ;; current frame (StumpWM's pull-hidden-next/previous)
   (define-prefix-key 110 (lambda () (with-frame-context

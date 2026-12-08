@@ -32,6 +32,20 @@ output's workspace-count).")
   "Windows the user minimized. Distinguished from windows hidden
 because they are on another workspace.")
 
+(defvar *minimize-order* (make-hash-table)
+  "Maps each minimized window to its place on the minimized stack: a
+positive integer, larger for a window minimized later.")
+
+(defvar *minimize-counter* 0
+  "The place the most recently minimized window took on the minimized
+stack.")
+
+(defvar *minimized-stack-exclusions* nil
+  "Predicates of one window. A minimized window any of them returns
+true for stays off the minimized stack, so the restore keys and the
+minimized-window commands skip it. A module whose windows hide by
+minimizing (scratchpads) adds one.")
+
 ;;; --- Accessors ---
 
 (defun current-workspace (output)
@@ -64,7 +78,44 @@ every unconfigured one."
   (gethash win *minimized-windows*))
 
 (defun (setf window-minimized-p) (value win)
+  "Set whether WIN is minimized. A window that becomes minimized takes
+the next place on the minimized stack (see
+minimized-windows-newest-first); one that stops being minimized
+leaves it. Setting an already minimized window minimized keeps its
+place."
+  (cond ((null value)
+         (remhash win *minimize-order*))
+        ((not (gethash win *minimized-windows*))
+         (setf (gethash win *minimize-order*) (incf *minimize-counter*))))
   (setf (gethash win *minimized-windows*) value))
+
+(defun window-minimize-order (win)
+  "WIN's place on the minimized stack, a positive integer, or NIL when
+it has none."
+  (values (gethash win *minimize-order*)))
+
+(defun restore-minimize-order (win order)
+  "Give the minimized WIN the place ORDER (a positive integer) on the
+minimized stack, as a handover records it, and keep later minimizes
+above it. Do nothing when WIN is not minimized or ORDER is not a
+positive integer."
+  (when (and (window-minimized-p win) (typep order '(integer 1)))
+    (setf (gethash win *minimize-order*) order
+          *minimize-counter* (max *minimize-counter* order))))
+
+(defun minimized-windows-newest-first ()
+  "The minimized stack: every registered, minimized window that no
+predicate in *minimized-stack-exclusions* excludes, the most recently
+minimized first. A minimized window with no recorded place sorts
+last."
+  (let ((wins (remove-if-not
+               (lambda (win)
+                 (and (window-minimized-p win)
+                      (notany (lambda (excluded-p) (funcall excluded-p win))
+                              *minimized-stack-exclusions*)))
+               (all-windows))))
+    (stable-sort wins #'>
+                 :key (lambda (win) (gethash win *minimize-order* 0)))))
 
 (defun windows-on-workspace (output workspace)
   "Windows on OUTPUT assigned to WORKSPACE (including hidden ones)."
@@ -204,6 +255,46 @@ window either way."
   (format t "~&; Rhizome: moved window to workspace ~D~%" workspace)
   (when output
     (switch-workspace workspace output)))
+
+(defun restore-minimized-window (win &optional seat)
+  "Bring the minimized WIN back. Restore it (restore-window); keep a
+tiled WIN in its frame, or adopt it into its workspace's frame tree
+when that frame has gone, and make that frame current; show WIN's
+workspace on its output; focus WIN on SEAT, or on every seat when SEAT
+is NIL. Return WIN, or NIL when WIN is not a registered, minimized
+window."
+  (when (and win
+             (gethash (window-proxy win) *windows*)
+             (window-minimized-p win))
+    (restore-window win)
+    (let ((out (window-output win))
+          (ws (window-workspace win)))
+      (when (and (live-output-p out) ws (valid-workspace-p out ws))
+        ;; Floats and ribbon columns are placed by their own passes
+        (unless (or (window-floating-p win)
+                    (floating-workspace-p out ws)
+                    (scroll-workspace-p out ws))
+          (unless (window-in-frame-tree-p win out ws)
+            (frame-remove-window win)
+            (frame-adopt-window win out ws))
+          (setf (gethash (frame-key out ws) *current-frames*)
+                (window-frame win)))
+        (unless (eql (current-workspace out) ws)
+          (switch-workspace ws out))))
+    (dolist (s (if seat (list seat) (all-seats)))
+      (focus-window win s))
+    (request-manage-dirty)
+    win))
+
+(defun restore-latest-minimized-window (&optional seat)
+  "Bring back the top of the minimized stack with
+restore-minimized-window, focusing it on SEAT or every seat. With
+nothing minimized, show \"no minimized windows\". Return the window
+restored, or NIL."
+  (let ((win (first (minimized-windows-newest-first))))
+    (if win
+        (restore-minimized-window win seat)
+        (progn (message "no minimized windows") nil))))
 
 (defun move-focused-window-to-workspace (workspace)
   "Move the focused window to WORKSPACE and follow it."

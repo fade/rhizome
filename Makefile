@@ -81,6 +81,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              prefix-help-key \
              compile-clean \
              window-menu-action \
+             restore-minimized \
              dbus
 
 .PHONY: all build test install docs clean help

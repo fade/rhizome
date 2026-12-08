@@ -248,6 +248,13 @@ restored one."
              (setf (gethash name *scratchpads*) state)
              (return)))
 
+(defun scratchpad-window-p (win)
+  "True when WIN is some scratchpad's window. Its toggle hides it by
+minimizing, so *minimized-stack-exclusions* lists this predicate and
+the restore keys leave scratchpads to their toggle."
+  (loop for state being the hash-values of *scratchpads*
+          thereis (eq (getf state :window) win)))
+
 (defun scratchpad-note-minimized (win)
   "The :window-minimized handler: a scratchpad whose window WIN was
 minimized, by any path, is not visible."
@@ -306,6 +313,10 @@ its decorated frame kept inside its output's usable area
 (add-hook :window-minimized 'scratchpad-note-minimized)
 
 (add-hook :window-restored 'scratchpad-note-restored)
+
+;; A hidden scratchpad comes back through its toggle, never the
+;; minimized stack
+(pushnew 'scratchpad-window-p *minimized-stack-exclusions*)
 
 (define-prefix-key 59 (lambda () (toggle-scratchpad))
   "toggle the scratchpad")

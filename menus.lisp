@@ -310,13 +310,13 @@ motion (hover) and button (select) events."
         *menu-items* (menu-item-list win))
   (menu-open-surface (menu-px) (menu-py) seat))
 
-(defun menu-open-surface (px py seat)
+(defun menu-open-surface (px py seat &optional (width 240))
   "Open the context menu with the already-set *menu-items* at
-(PX PY) — the shared surface core behind the window menu and the
-tray dbusmenu (which has no window context and passes the click
-position explicitly)."
+(PX PY), WIDTH pixels wide. The window menu, the tray dbusmenu (which
+has no window context and passes the click position explicitly), and
+the minimized-window chooser share this surface."
   (setf *menu-hover* -1
-        *menu-width* 240
+        *menu-width* width
         *menu-height* (+ (* 2 *menu-padding*)
                          (* *menu-row-height* (length *menu-items*))))
   (setf *menu-surface* (wl:wl-compositor.create-surface *compositor*)
@@ -349,31 +349,94 @@ position explicitly)."
   (when seat (menu-setup-pointer seat))
   (wl:wl-surface.commit *menu-surface*))
 
-(defun menu-handle-key (keysym)
-  "Keyboard support for the open menu: Escape closes, arrows move
-the hover, Enter selects."
-  (case keysym
-    (65307 (menu-close) t)
-    (65362 ;; up
-     (setf *menu-hover*
-           (max 0 (1- (max 0 *menu-hover*))))
-     (menu-redraw) t)
-    (65364 ;; down
-     (setf *menu-hover*
-           (if (< *menu-hover* 0)
-               0
-               (min (1- (length *menu-items*)) (1+ *menu-hover*))))
-     (menu-redraw) t)
-    (65293 ;; enter
-     (let ((idx *menu-hover*))
-       (when (and (>= idx 0) (< idx (length *menu-items*)))
-         (let ((action (rest (nth idx *menu-items*)))
-               (win *menu-window*))
-           (menu-close)
-           (when (and action (or (null win) (window-alive-p win)))
-             (funcall action win))))
-       t))
-    (t nil)))
+(defun menu-handle-key (keysym &optional modifiers)
+  "Keyboard support for the open menu. KEYSYM is the key's keysym and
+MODIFIERS its canonical modifier list. Escape or C-g closes the menu,
+Up or C-p and Down or C-n move the hover, Enter selects. Return T for
+a key the menu handles, NIL otherwise."
+  (let ((control (member :control modifiers)))
+    (cond
+      ((or (= keysym 65307) (and control (= keysym 103))) ; Escape, C-g
+       (menu-close)
+       t)
+      ((or (= keysym 65362) (and control (= keysym 112))) ; Up, C-p
+       (setf *menu-hover*
+             (max 0 (1- (max 0 *menu-hover*))))
+       (menu-redraw)
+       t)
+      ((or (= keysym 65364) (and control (= keysym 110))) ; Down, C-n
+       (setf *menu-hover*
+             (if (< *menu-hover* 0)
+                 0
+                 (min (1- (length *menu-items*)) (1+ *menu-hover*))))
+       (menu-redraw)
+       t)
+      ((= keysym 65293)                                    ; Enter
+       (let ((idx *menu-hover*))
+         (when (and (>= idx 0) (< idx (length *menu-items*)))
+           (let ((action (rest (nth idx *menu-items*)))
+                 (win *menu-window*))
+             (menu-close)
+             (when (and action (or (null win) (window-alive-p win)))
+               (funcall action win))))
+         t))
+      (t nil))))
+
+(defun minimized-window-label (win)
+  "The chooser row for WIN: \"TITLE - APP-ID (workspace N, OUTPUT)\".
+N is the workspace's label on WIN's output and OUTPUT the output's
+connector name; anything unknown shows as ?."
+  (let ((out (window-output win))
+        (ws (window-workspace win)))
+    (format nil "~A - ~A (workspace ~A, ~A)"
+            (or (window-title win) "?")
+            (or (window-app-id win) "?")
+            (if (and out ws) (workspace-label out ws) (or ws "?"))
+            (or (output-connector-name out) "?"))))
+
+(defun choose-minimized-window (&optional seat)
+  "Open a menu listing the minimized stack, newest first, with the
+newest highlighted; each row is its window's minimized-window-label.
+Enter or a click restores the chosen window (restore-minimized-window)
+and focuses it on SEAT, or on every seat when SEAT is NIL; C-g or
+Escape closes the menu. With nothing minimized, show \"no minimized
+windows\" and open no menu. Return T when the menu opens."
+  (let ((wins (minimized-windows-newest-first)))
+    (cond
+      ((null wins)
+       (message "no minimized windows")
+       nil)
+      ((not (and *compositor* *shm* *layer-shell*))
+       (format t "~&; Rhizome: cannot show the minimized windows (missing globals)~%")
+       nil)
+      (t
+       (when *menu-active*
+         (menu-close))
+       (handler-case (font-ensure-initialized)
+         (error () nil))
+       (let* ((labels (mapcar #'minimized-window-label wins))
+              (out (current-output))
+              (ow (if out (output-width out) 1920))
+              (oh (if out (output-height out) 1080))
+              (width (max 240
+                          (min (+ (reduce #'max labels :key #'font-text-width)
+                                  (* 2 *menu-padding*) 16)
+                               (- ow (* 2 *menu-padding*))))))
+         (setf *menu-window* nil
+               *menu-items*
+               (mapcar (lambda (label win)
+                         (cons label
+                               (lambda (menu-win)
+                                 (declare (ignore menu-win))
+                                 (restore-minimized-window win seat))))
+                       labels wins))
+         ;; Centred across the output, a third of the way down
+         (menu-open-surface (+ (floor (- ow width) 2) *menu-padding*)
+                            (floor oh 3)
+                            (or seat (first (all-seats)))
+                            width)
+         (setf *menu-hover* 0)
+         t)))))
 
 (defun menu-open-pointer-trigger (seat)
   "MOD+Middle-click: open the menu for the window under the
