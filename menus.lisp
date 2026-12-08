@@ -77,9 +77,10 @@
               collect (let ((n n))
                         (cons (format nil "Move to workspace ~A"
                                       (workspace-label out n))
+                              ;; The view stays put, as for a move
+                              ;; of marked windows
                               (lambda (w)
-                                (assign-window-workspace w n)
-                                (restore-window w)
+                                (move-window-to-workspace w n)
                                 (request-manage-dirty))))))))
 
 ;;; --- Geometry helpers ---

@@ -169,21 +169,36 @@ seat focused on a window of OUTPUT has its focus cleared."
     (request-manage-dirty)))
 
 (defun move-window-to-workspace (win workspace &optional output)
-  "Move WIN to WORKSPACE (1-based), switching to it if OUTPUT is given."
+  "Move WIN to WORKSPACE (1-based), switching to it if OUTPUT is given.
+Without OUTPUT the view stays put: when WIN leaves the workspace its
+output shows, every seat focused on WIN moves to its close-successor
+there, or has its focus cleared when there is none (see
+refocus-after-close). A focused WIN becomes WORKSPACE's last focused
+window either way."
   (unless (valid-workspace-p (or output (window-output win)
                                  (first (all-outputs)))
                              workspace)
     (return-from move-window-to-workspace))
-  ;; Leave the old workspace's frame tree; adopted into the target
-  ;; workspace's current frame on its next manage pass
-  (frame-remove-window win)
-  (assign-window-workspace win workspace)
-  ;; A focused WIN becomes WORKSPACE's last focused window, which
-  ;; switch-workspace focuses there
-  (when (window-focused-p win)
-    (setf (gethash (cons (window-output win) workspace)
-                   *workspace-last-focus*)
-          win))
+  (let ((focused (window-focused-p win)))
+    ;; The successor is found from WIN's place in the view it leaves,
+    ;; so it is picked before WIN leaves its frame
+    (when (and focused
+               (null output)
+               (window-output win)
+               (eql (window-workspace win)
+                    (current-workspace (window-output win)))
+               (not (eql workspace (window-workspace win))))
+      (refocus-after-close win))
+    ;; Leave the old workspace's frame tree; adopted into the target
+    ;; workspace's current frame on its next manage pass
+    (frame-remove-window win)
+    (assign-window-workspace win workspace)
+    ;; A focused WIN becomes WORKSPACE's last focused window, which
+    ;; switch-workspace focuses there
+    (when focused
+      (setf (gethash (cons (window-output win) workspace)
+                     *workspace-last-focus*)
+            win)))
   ;; Moving a minimized window restores it
   (restore-window win)
   (format t "~&; Rhizome: moved window to workspace ~D~%" workspace)

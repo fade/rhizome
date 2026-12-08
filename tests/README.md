@@ -624,7 +624,12 @@ stubbed river requests. Run with:
   with a left click runs on the window the menu was opened for, and
   closing the menu still clears that window; the menu's Restore entry
   restores a minimized window on both paths, and each Move to workspace
-  entry moves the window to the workspace it names. No action runs for a
+  entry moves the window to the workspace it names. Moving a tiled,
+  focused window that way leaves the view where it is. The window
+  leaves the frame tree of the workspace shown, the seat's focus passes
+  to the window left behind, and the next render hides the moved
+  window. Switching to its new workspace shows it in a frame there with
+  the seat's focus. No action runs for a
   window that closed while its menu was open.
 - `config-merge.lisp` - config merging: two config plists merge key by
   key at any depth, keyword values included, so a group named in an
