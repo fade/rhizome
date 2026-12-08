@@ -35,6 +35,9 @@
 (defparameter *notification-max-line-length* 200
   "Characters a summary or body line shows; the rest are dropped.")
 
+(defparameter *notification-max-app-length* 64
+  "Characters of an application name a notification keeps.")
+
 ;;; --- Server state (bar process) ---
 
 (defparameter *notify-conn* nil
@@ -53,6 +56,10 @@ notification that stays until it is closed.")
 
 (defparameter *notification-next-id* 1
   "The id the next new notification gets.")
+
+(defparameter *notification-max-open* 64
+  "Open notifications the server keeps. A new notification past this
+count closes the oldest with reason 1.")
 
 (defparameter *notification-shown* nil
   "(ID . VERSION) of the notification the window manager was last
@@ -157,6 +164,50 @@ replaced by spaces."
 wraps to 1, and 0 is never returned."
   (if (>= id #xFFFFFFFF) 1 (1+ id)))
 
+(defun notification-prefix (text limit)
+  "The first LIMIT characters of TEXT, TEXT itself when it is no
+longer, or \"\" when TEXT is NIL."
+  (cond ((null text) "")
+        ((> (length text) limit) (subseq text 0 limit))
+        (t text)))
+
+(defun notification-bound-line (text limit)
+  "TEXT as NOTIFICATION-PLAIN-TEXT makes it, cut to LIMIT characters.
+Markup removal runs on the first 4 * LIMIT characters only, so its cost
+does not grow with TEXT."
+  (notification-prefix
+    (notification-plain-text (notification-prefix text (* 4 limit)))
+    limit))
+
+(defun notification-bound-body (text)
+  "TEXT as NOTIFICATION-PLAIN-TEXT makes it, reduced to its first
+*NOTIFICATION-MAX-LINES* non-empty lines, each cut to
+*NOTIFICATION-MAX-LINE-LENGTH* characters and joined by newlines.
+Markup removal runs on at most four times as many lines, each at most
+four times as long, so its cost does not grow with TEXT."
+  (let ((max-lines *notification-max-lines*)
+        (max-length *notification-max-line-length*))
+    (flet ((lines-of (string count length)
+             ;; the first COUNT non-empty lines of STRING, each cut to
+             ;; LENGTH characters
+             (let ((lines nil) (taken 0) (start 0))
+               (loop while (and (< taken count) (< start (length string)))
+                     do (let ((end (or (position #\Newline string
+                                                 :start start)
+                                       (length string))))
+                          (when (> end start)
+                            (push (subseq string start
+                                          (min end (+ start length)))
+                                  lines)
+                            (incf taken))
+                          (setf start (1+ end))))
+               (nreverse lines))))
+      (let ((plain (notification-plain-text
+                     (format nil "~{~A~^~%~}"
+                             (lines-of (or text "") (* 4 max-lines)
+                                       (* 4 max-length))))))
+        (format nil "~{~A~^~%~}" (lines-of plain max-lines max-length))))))
+
 (defun notification-notify (app-name replaces-id summary body timeout
                             &optional (now (notification-now-ms))
                               (level :normal))
@@ -168,7 +219,12 @@ A nonzero REPLACES-ID is returned as given, and opens a new
 notification under that id when none is open; a new id handed out
 later follows it. TIMEOUT is the signed expire_timeout in milliseconds
 and LEVEL the urgency level, :low, :normal, or :critical (see
-NOTIFICATION-TIMEOUT-MS)."
+NOTIFICATION-TIMEOUT-MS).
+APP-NAME is stored cut to *NOTIFICATION-MAX-APP-LENGTH* characters,
+and SUMMARY and BODY to the display limits (see NOTIFICATION-BOUND-LINE
+and NOTIFICATION-BOUND-BODY). Past
+*NOTIFICATION-MAX-OPEN* open notifications, the oldest closes with
+reason 1."
   (when (zerop replaces-id)
     (loop while (notification-find *notification-next-id*)
           do (setf *notification-next-id*
@@ -177,9 +233,11 @@ NOTIFICATION-TIMEOUT-MS)."
          (id (if (plusp replaces-id)
                  replaces-id
                  *notification-next-id*))
-         (fields (list :app (notification-plain-text app-name)
-                       :summary (notification-plain-text summary)
-                       :body (notification-plain-text body)
+         (fields (list :app (notification-bound-line
+                              app-name *notification-max-app-length*)
+                       :summary (notification-bound-line
+                                  summary *notification-max-line-length*)
+                       :body (notification-bound-body body)
                        :level level
                        :expires (and ms (+ now ms))))
          (existing (notification-find id)))
@@ -191,6 +249,9 @@ NOTIFICATION-TIMEOUT-MS)."
                  :version (if existing (1+ (getf existing :version 0)) 0)
                  fields)
           *notifications*)
+    (loop while (> (length *notifications*) *notification-max-open*)
+          do (notification-close (getf (car (last *notifications*)) :id)
+                                 +notification-expired+))
     id))
 
 (defun notification-close (id reason)

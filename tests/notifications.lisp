@@ -276,6 +276,62 @@ line two" 1000 0)
       (setf *notify-conn* nil
             (symbol-function 'dbus-emit-signal) real-emit))))
 
+(defun test-arrival-limits ()
+  "An oversized app name is stored cut to *NOTIFICATION-MAX-APP-LENGTH*
+characters and an oversized summary and body to the display limits
+when they arrive, and a notification past the open cap closes the
+oldest."
+  (test-reset)
+  (let ((emitted nil)
+        (real-emit (symbol-function 'dbus-emit-signal)))
+    (setf (symbol-function 'dbus-emit-signal)
+          (lambda (conn path iface member &key signature values)
+            (declare (ignore conn path iface signature))
+            (push (list member values) emitted)))
+    (setf *notify-conn* :fake)
+    (unwind-protect
+         (let ((*notification-max-app-length* 16)
+               (*notification-max-open* 4))
+           (notification-notify (make-string 5000 :initial-element #\a) 0
+                                (make-string 100000 :initial-element #\s)
+                                (format nil "~{~A~^~%~}"
+                                        (loop repeat 50
+                                              collect (make-string
+                                                        1000
+                                                        :initial-element #\b)))
+                                0 0)
+           (let ((stored (notification-find 1)))
+             (ok "an oversized app name is stored cut"
+                 (length (getf stored :app)) 16)
+             (ok "an oversized summary is stored cut"
+                 (length (getf stored :summary))
+                 *notification-max-line-length*)
+             (ok "an oversized body is stored as its first lines, each cut"
+                 (mapcar #'length (uiop:split-string (getf stored :body)
+                                                     :separator '(#\Newline)))
+                 (make-list *notification-max-lines*
+                            :initial-element *notification-max-line-length*)))
+           (notification-notify "a" 1 "s"
+                                (make-string 1000000
+                                             :initial-element #\Newline)
+                                0 0)
+           (ok "a body of newlines only is stored empty"
+               (getf (notification-find 1) :body) "")
+           (test-reset)
+           (setf emitted nil)
+           (loop repeat 5 do (notification-notify "a" 0 "s" "" 0 0))
+           (ok "opening one past the cap keeps the cap"
+               (length *notifications*) 4)
+           (ok "opening one past the cap closes the oldest as expired"
+               emitted
+               (list (list "NotificationClosed"
+                           (list 1 +notification-expired+))))
+           (ok "the newest notification stays open"
+               (and (notification-find 5) t) t))
+      (setf *notify-conn* nil
+            (symbol-function 'dbus-emit-signal) real-emit)
+      (test-reset))))
+
 (defun test-capabilities ()
   (ok "GetCapabilities lists body"
       (multiple-value-list (notification-handle-capabilities nil nil))
@@ -1162,6 +1218,7 @@ window's, with a border that widens as the level rises."
   (test-id-range)
   (test-timeouts)
   (test-expiry-and-lines)
+  (test-arrival-limits)
   (test-capabilities)
   (test-dispatch)
   (test-wire-framing)
