@@ -532,13 +532,15 @@ header FIELD-CODES parallel the wire field codes."
   running thread unique-name)
 
 (defun dbus-bus-path ()
-  "The session bus socket path (environment or the usual place)."
-  (let ((addr (uiop:getenv "DBUS_SESSION_BUS_ADDRESS"))
+  "The session bus socket path: the path of the first unix:path= entry in
+DBUS_SESSION_BUS_ADDRESS, up to the first comma, or /run/user/<uid>/bus
+when no entry has one. Entries are separated by semicolons."
+  (let ((addr (uiop/os:getenv "DBUS_SESSION_BUS_ADDRESS"))
         (prefix "unix:path="))
-    (or (and addr
-             (>= (length addr) (length prefix))
-             (string= addr prefix :end2 (length prefix))
-             (subseq addr (length prefix)))
+    (or (loop for entry in (and addr (uiop:split-string addr :separator ";"))
+              when (and (>= (length entry) (length prefix))
+                        (string= entry prefix :end1 (length prefix)))
+                return (subseq entry (length prefix) (position #\, entry)))
         (format nil "/run/user/~D/bus" (%sock-getuid)))))
 
 (defun dbus-send (conn bytes)

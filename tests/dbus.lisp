@@ -43,6 +43,21 @@
 0a00000073656e6465722d706964000178000000000000000ad6010000000000
 20030000")
 
+(require :sb-posix)
+
+(defun call-with-session-bus-address (address thunk)
+  "Call THUNK with DBUS_SESSION_BUS_ADDRESS set to ADDRESS in this
+process, or unset when ADDRESS is NIL, and return its values. The
+previous value is restored on exit."
+  (let ((old (uiop:getenv "DBUS_SESSION_BUS_ADDRESS")))
+    (flet ((put (value)
+             (if value
+                 (sb-posix:setenv "DBUS_SESSION_BUS_ADDRESS" value 1)
+                 (sb-posix:unsetenv "DBUS_SESSION_BUS_ADDRESS"))))
+      (put address)
+      (unwind-protect (funcall thunk)
+        (put old)))))
+
 (let ((pass 0) (fail 0))
   (flet ((ok (name actual expected)
            (if (equal actual expected)
@@ -50,6 +65,23 @@
                (progn (incf fail)
                       (format t "~&FAIL: ~A (got ~S, wanted ~S)~%"
                               name actual expected)))))
+    ;; --- the session bus address (no connection) ---
+    (ok "unix:path=X in DBUS_SESSION_BUS_ADDRESS yields X"
+        (call-with-session-bus-address "unix:path=/tmp/rhizome-dbus-test/bus"
+                                       #'dbus-bus-path)
+        "/tmp/rhizome-dbus-test/bus")
+    (ok "unix:path=X,guid=abc yields X"
+        (call-with-session-bus-address
+         "unix:path=/tmp/rhizome-dbus-test/bus,guid=abc" #'dbus-bus-path)
+        "/tmp/rhizome-dbus-test/bus")
+    (ok "in an address list, the first unix:path entry gives the path"
+        (call-with-session-bus-address
+         "tcp:host=localhost,port=1;unix:path=/tmp/rhizome-dbus-test/a,guid=abc;unix:path=/tmp/rhizome-dbus-test/b"
+         #'dbus-bus-path)
+        "/tmp/rhizome-dbus-test/a")
+    (ok "with no address set, the path is /run/user/<uid>/bus"
+        (call-with-session-bus-address nil #'dbus-bus-path)
+        (format nil "/run/user/~D/bus" (%sock-getuid)))
     ;; --- marshalling roundtrips ---
     (let ((buf (make-dbus-buffer)))
       (dbus-marshal buf '(:byte) 200)
