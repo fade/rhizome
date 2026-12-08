@@ -588,9 +588,11 @@ it stays on keys it does not change, so Shift+Return is \"S-Return\"."
   (loop for seat being the hash-values of *seats* collect seat))
 
 (defun clear-focus (seat)
-  "Clear keyboard focus on SEAT. clear_focus is manage-sequence state:
-the request is queued for the next manage sequence, and one is
-requested."
+  "Clear keyboard focus on SEAT and set *raised-window* to NIL, so no
+float stacks above the others until a raising focus-window.
+*raised-window* is global, as is the focused window: focus-window
+unfocuses every other window on every seat. clear_focus is manage-sequence state: the request is queued
+for the next manage sequence, and one is requested."
   (when (seat-focused-window seat)
     (focus-log "focus"
                :seat (focus-log-seat seat)
@@ -599,5 +601,6 @@ requested."
                :cause *focus-cause*))
   (queue-focus-request nil seat)
   (note-focus-change)
-  (setf (seat-focused-window seat) nil)
+  (setf (seat-focused-window seat) nil
+        *raised-window* nil)
   (request-manage-dirty))

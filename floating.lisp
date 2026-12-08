@@ -531,7 +531,7 @@ dimensions of floats on the current workspace."
 workspace: place new floats whose size is known (float-place-pending),
 position each at its float coordinates, border it, show it
 if hidden, and stack the floats above the tiling (the raised float,
-*raised-window*, on top while any window holds focus). Returns the
+*raised-window*, on top until focus is cleared). Returns the
 floats actually rendered, so the render pass can exclude them from
 its hide logic. TILED-WINS, the tiles rendered on OUTPUT, is unused:
 floats go above every node."
@@ -546,8 +546,7 @@ floats go above every node."
                           (not (window-minimized-p win))
                           (eql (window-workspace win) workspace)))
                    (windows-on-output output)))
-         (raised (and (find-if #'window-focused-p (all-windows))
-                      (find *raised-window* floats :test #'eq))))
+         (raised (find *raised-window* floats :test #'eq)))
     ;; The raised float renders last: it lands on top of the stack.
     (when raised
       (setf floats (append (remove raised floats) (list raised))))

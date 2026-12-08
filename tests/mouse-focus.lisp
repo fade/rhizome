@@ -111,7 +111,11 @@
                (top-float ()
                  (first (last (float-render-decisions out nil))))
                (float-order ()
-                 (float-render-decisions out nil)))
+                 (float-render-decisions out nil))
+               (unraised-order ()
+                 ;; The floats in *windows* order, with no float raised
+                 (let ((*raised-window* nil))
+                   (float-render-decisions out nil))))
 
         ;; --- Configuration ---
 
@@ -269,6 +273,24 @@
         (ok "an interactive float move suppresses pointer focus"
             (focused) a)
 
+        ;; --- A focus clear forgets the raised float ---
+
+        (policy :sloppy)
+        (reset-world)
+        (event :window-interaction (window-proxy f1))
+        (manage)
+        (enter b) (move) (manage)
+        ;; Focusing an empty frame clears keyboard focus
+        (clear-keyboard-focus)
+        (manage)
+        (ok ":sloppy: a focus clear leaves no float raised"
+            (float-order) (unraised-order))
+        (event :pointer-leave) (enter f2) (move) (manage)
+        (ok ":sloppy: entering a float after a focus clear focuses it"
+            (focused) f2)
+        (ok ":sloppy: entering a float after a focus clear raises no float"
+            (float-order) (unraised-order))
+
         ;; --- A click still focuses and raises ---
 
         (dolist (p '(:sloppy :click))
@@ -280,13 +302,12 @@
           (manage)
           (ok (format nil "~(~A~): a click focuses" p) (focused) f2)
           (ok (format nil "~(~A~): a click raises" p) (top-float) f2)
-          ;; With no window focused, floats fall back to creation order
+          ;; Clearing focus leaves no float raised
           (event :window-interaction (window-proxy f1))
           (manage)
-          (setf (window-focused-p f1) nil
-                (seat-focused-window seat) nil)
+          (queue-clear-focus seat)
           (ok (format nil "~(~A~): clearing focus drops the raised float" p)
-              (top-float) f2))
+              (float-order) (unraised-order)))
 
         (policy :click)))
 

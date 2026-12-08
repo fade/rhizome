@@ -532,8 +532,9 @@ readers check that it still lives there.")
 
 (defvar *raised-window* (find-if #'window-focused-p (all-windows))
   "The window most recently raised, or NIL. focus-window raises the
-window it focuses unless RAISE is NIL; float-render-decisions stacks
-this window above the other floats.")
+window it focuses unless RAISE is NIL; clear-focus and
+queue-clear-focus set it to NIL. float-render-decisions stacks this
+window above the other floats.")
 
 (defun focused-raw-state ()
   "The raw state of the window that has keyboard focus: NIL, :raw or
@@ -583,10 +584,11 @@ SEAT's focused window writes a [focus] line naming *focus-cause*."
     (run-hook :focus-changed win)))
 
 (defun queue-clear-focus (seat)
-  "Take keyboard focus away from every window on SEAT. Like
-focus-window, the river request (clear_focus) is queued for the
-next manage sequence; the internal slots update at once. Leaving a
-raw window marks the key grabs dirty."
+  "Take keyboard focus away from every window on SEAT and set
+*raised-window* to NIL. Like focus-window, the river request
+(clear_focus) is queued for the next manage sequence; the internal
+slots update at once. Leaving a raw window marks the key grabs
+dirty."
   (when (seat-proxy seat)
     (when (focused-raw-state)
       (mark-key-grabs-dirty))
@@ -594,7 +596,8 @@ raw window marks the key grabs dirty."
       (setf (window-focused-p w) nil))
     (queue-focus-request nil seat)
     (note-focus-change)
-    (setf (seat-focused-window seat) nil)))
+    (setf (seat-focused-window seat) nil
+          *raised-window* nil)))
 
 (defvar *pending-pointer-warps* nil
   "Queued pointer warps ((:warp X Y)), flushed in the manage pass —
