@@ -1,8 +1,8 @@
-;;; Tests for config merging (MERGE-PLIST, CONFIGURE): a group named in
-;;; an override keeps the keys the override leaves out, whatever its
-;;; values are, while module lists, placement preference lists and
-;;; window rules are replaced wholesale. Pure config operations; the
-;;; bar is disabled before CONFIGURE runs.
+;;; Tests for config merging (MERGE-PLIST, CONFIGURE): two config
+;;; plists merge key by key at any depth, whatever their values are,
+;;; while bar module lists, :new-window preference lists, and window
+;;; rules replace wholesale, whatever they contain. Pure config
+;;; operations; every CONFIGURE runs with the bar disabled.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -43,11 +43,28 @@
                               :placement (:policy :stumpwm
                                           :new-window (:focused))))
                    '(:tiling (:placement (:new-window (:empty :focused)))))))
-      (ok "a nested group with keyword values keeps its sibling keys"
+      (ok "a nested group keeps its keys when :new-window replaces"
           (list (getf (getf merged :tiling) :auto-split)
                 (keys (getf (getf merged :tiling) :placement)
                       :policy :new-window))
           '(t (:stumpwm (:empty :focused)))))
+
+    (let ((merged (merge-plist
+                   '(:tiling (:placement (:policy :stumpwm :new-frame :empty)))
+                   '(:tiling (:placement (:new-frame :last-window))))))
+      (ok "a nested group of keyword values merges key by key"
+          (keys (getf (getf merged :tiling) :placement) :policy :new-frame)
+          '(:stumpwm :last-window)))
+
+    (let ((merged (merge-plist
+                   '(:theme (:name "t"
+                             :elements (:bar-hover :muted
+                                        :launcher-match :accent)))
+                   '(:theme (:elements (:launcher-match :focus))))))
+      (ok "theme elements set to roles merge key by key"
+          (keys (getf (getf merged :theme) :elements)
+                :bar-hover :launcher-match)
+          '(:muted :focus)))
 
     ;; --- lists that are values replace wholesale ---
 
@@ -64,6 +81,36 @@
           (getf (getf (getf merged :tiling) :placement) :new-window)
           '(:last :unfocused)))
 
+    (let ((merged (merge-plist
+                   '(:tiling (:placement (:policy :stumpwm
+                                          :new-window (:empty :focused))))
+                   '(:tiling (:placement (:new-window (:last my-pick)))))))
+      (ok "a preference list holding a function symbol replaces"
+          (keys (getf (getf merged :tiling) :placement) :policy :new-window)
+          '(:stumpwm (:last my-pick))))
+
+    (let ((merged (merge-plist
+                   '(:tiling (:placement (:new-window (:last my-pick))))
+                   '(:tiling (:placement (:new-window (:empty :focused)))))))
+      (ok "a preference list replaces one holding a function symbol"
+          (getf (getf (getf merged :tiling) :placement) :new-window)
+          '(:empty :focused)))
+
+    (let ((merged (merge-plist
+                   '(:bar (:modules (:right (:tray (:icons ((:icon "a")))))))
+                   '(:bar (:modules (:right (:layout :windows)))))))
+      (ok "a module list replaces one holding an icons module"
+          (getf (getf (getf merged :bar) :modules) :right)
+          '(:layout :windows)))
+
+    (let ((merged (merge-plist
+                   '(:bar (:modules (:left (:workspaces (:icons ((:icon "a")))
+                                            :layout :windows))))
+                   '(:bar (:modules (:left (:clock (:icons ((:icon "b"))))))))))
+      (ok "a mixed module list replaces a mixed module list"
+          (getf (getf (getf merged :bar) :modules) :left)
+          '(:clock (:icons ((:icon "b"))))))
+
     (let ((merged (merge-plist '(:window-rules ((:match "a" :float t)))
                                '(:window-rules ((:match "b" :workspace 2))))))
       (ok "window rules replace wholesale"
@@ -79,11 +126,24 @@
 
     ;; --- configure ---
 
-    (let ((*config* (default-config)))
+    (let ((*config* (merge-plist (default-config) '(:bar (:enabled nil)))))
       (configure '(:pointer (:focus-policy :sloppy)))
       (ok "configure of :pointer keeps :warp-on-switch"
           (keys (getf *config* :pointer) :warp-on-switch :focus-policy)
-          '(t :sloppy))))
+          '(t :sloppy)))
+
+    (let ((*config* (merge-plist (default-config) '(:bar (:enabled nil)))))
+      (configure '(:bar (:modules (:right (:tray (:icons ((:icon "flameshot"
+                                                           :on-click "flameshot gui"))))))))
+      (ok "configure of tray and icons modules replaces :right"
+          (config-get '(:bar :modules :right))
+          '(:tray (:icons ((:icon "flameshot" :on-click "flameshot gui"))))))
+
+    (let ((*config* (merge-plist (default-config) '(:bar (:enabled nil)))))
+      (configure '(:bar (:modules (:right (:volume (:icons ((:icon "x"))))))))
+      (ok "configure of volume and icons modules replaces :right"
+          (config-get '(:bar :modules :right))
+          '(:volume (:icons ((:icon "x")))))))
 
   (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
   (unless (zerop fail) (uiop:quit 1)))

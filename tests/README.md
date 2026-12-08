@@ -574,3 +574,9 @@ stubbed river requests. Run with:
   error is logged by name, the remaining steps still run, and
   manage_finish / render_finish is sent exactly once, so the sequence
   never stays open; a normal pass runs its steps in order.
+- `config-merge.lisp` - config merging: two config plists merge key by
+  key at any depth, keyword values included, so a group named in an
+  override keeps the keys the override leaves out; bar module lists,
+  `:new-window` preference lists, and window rules replace wholesale,
+  an icons module or a function symbol included; `configure` of
+  `:pointer` keeps `:warp-on-switch`.
