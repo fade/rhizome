@@ -143,6 +143,20 @@ as DBUS-CONNECT leaves one after Hello."
                           :name "test-dbus-reader"))
     conn))
 
+(defun test-peer-eof-p (fd &optional (seconds 2))
+  "T when a read on FD returns end of file within SECONDS. NIL when:
+- FD has no input by then;
+- the read yields data;
+- the read fails after poll reports a hang-up or error."
+  (cffi:with-foreign-object (pfd :char 8)
+    (setf (cffi:mem-ref pfd :int 0) fd
+          (cffi:mem-ref pfd :short 4) 1   ; POLLIN
+          (cffi:mem-ref pfd :short 6) 0)
+    (and (plusp (cffi:foreign-funcall "poll" :pointer pfd :unsigned-long 1
+                                      :int (round (* seconds 1000)) :int))
+         (cffi:with-foreign-pointer (buf 1)
+           (zerop (%sock-read fd buf 1))))))
+
 (defun test-ids-and-markup ()
   (test-reset)
   (ok "the first notification gets id 1"
@@ -629,7 +643,66 @@ after them is answered."
                (list result (and (search "protocol maximum" log) t))
                '(nil t)))
       (%sock-close ours)
-      (%sock-close theirs))))
+      (%sock-close theirs)))
+  ;; a fields array past the array limit, in a message under the
+  ;; message limit: the log names the array limit and the array length
+  (multiple-value-bind (ours theirs) (test-socketpair)
+    (unwind-protect
+         (let ((fields (+ +dbus-max-array-bytes+ 8))
+               (result :unread)
+               (log nil))
+           (assert (<= (+ fields 24) +dbus-max-message-length+))
+           (sock-write-all theirs
+                           (coerce (list (char-code #\l) 1 0 1 0 0 0 0
+                                         1 0 0 0
+                                         (ldb (byte 8 0) fields)
+                                         (ldb (byte 8 8) fields)
+                                         (ldb (byte 8 16) fields)
+                                         (ldb (byte 8 24) fields))
+                                   '(vector (unsigned-byte 8))))
+           (setf log (with-output-to-string (*standard-output*)
+                       (setf result (dbus-read-message ours))))
+           (ok "a fields array past the array limit logs the array limit"
+               (list result
+                     (and (search (format nil "header fields length ~D"
+                                          fields)
+                                  log)
+                          t)
+                     (and (search (format nil "array length ~D"
+                                          +dbus-max-array-bytes+)
+                                  log)
+                          t))
+               '(nil t t)))
+      (%sock-close ours)
+      (%sock-close theirs)))
+  ;; the reader thread shuts the socket down on a header it cannot
+  ;; frame, so the peer reads end of file while the descriptor is open
+  (multiple-value-bind (ours theirs) (test-socketpair)
+    (let ((conn (test-fake-connection ours))
+          (huge (+ +dbus-max-message-length+ 8)))
+      (unwind-protect
+           (progn
+             (sock-write-all theirs
+                             (coerce (list (char-code #\l) 1 0 1
+                                           (ldb (byte 8 0) huge)
+                                           (ldb (byte 8 8) huge)
+                                           (ldb (byte 8 16) huge)
+                                           (ldb (byte 8 24) huge)
+                                           1 0 0 0 0 0 0 0)
+                                     '(vector (unsigned-byte 8))))
+             (test-await (lambda ()
+                           (not (bt:thread-alive-p
+                                  (dbus-connection-thread conn))))
+                         2)
+             (ok "an unframeable header queues :closed"
+                 (bt:with-lock-held ((dbus-connection-queue-lock conn))
+                   (copy-list (dbus-connection-queue conn)))
+                 '(:closed))
+             (ok "an unframeable header shuts the socket down"
+                 (test-peer-eof-p theirs)
+                 t))
+        (dbus-disconnect conn)
+        (%sock-close theirs)))))
 
 (defun test-request-parsing ()
   "Application text crosses to the window manager as escaped strings,
