@@ -74,6 +74,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              bar-pointer-routing \
              keyboard-output \
              bar-adoption-build \
+             bar-handover-gap \
              stall-watchdog \
              workspace-number-output \
              bar-active-screen \

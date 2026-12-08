@@ -1589,10 +1589,78 @@ surface's next commit."
     (wl:wl-surface.set-input-region (gethash :surface ostate) region)
     (wl:wl-region.destroy region)))
 
+;;; --- Surviving a window manager handover ---
+;;;
+;;; River closes every new layer surface between one window manager
+;;; stopping and the next one starting. A bar that opens its surfaces
+;;; in that gap has them all closed; it re-opens them with a growing
+;;; delay until one is configured, and stops when none is by the
+;;; deadline.
+
+(defparameter *bar-surface-retry-deadline* 120
+  "Seconds the bar keeps re-opening its surfaces, counted from the first
+close that leaves no surface. Later closes during the retry do not reset
+the count. Past it with no surface configured, the bar stops.")
+
+(defparameter *bar-surface-retry-initial-delay* 1
+  "Seconds from the close that leaves no surface to the first re-open.")
+
+(defparameter *bar-surface-retry-max-delay* 8
+  "Upper bound, in seconds, on the delay between re-opens. Each refused
+re-open doubles the delay up to this bound; river logs one line per
+refused surface.")
+
+(defvar *bar-clock*
+  (lambda () (/ (get-internal-real-time) internal-time-units-per-second))
+  "Function of no arguments returning the current time in seconds.
+Times the surface retry. Tests bind it to step time.")
+
+(defvar *bar-surfaceless-since* nil
+  "Time of the first close that left no surface, or NIL while no retry
+is under way. Later closes during the retry leave it unchanged.")
+
+(defvar *bar-surface-retry-delay* 0
+  "Current delay, in seconds, between surface re-opens.")
+
+(defvar *bar-surface-retry-at* 0
+  "Time of the next surface re-open while a retry is under way.")
+
+(defun bar-note-surfaceless ()
+  "Record that the last surface closed and schedule the next re-open.
+The first close starts the retry at *bar-surface-retry-initial-delay*;
+each later one doubles the delay, up to *bar-surface-retry-max-delay*."
+  (let ((now (funcall *bar-clock*)))
+    (cond (*bar-surfaceless-since*
+           (setf *bar-surface-retry-delay*
+                 (min (* 2 *bar-surface-retry-delay*)
+                      *bar-surface-retry-max-delay*)))
+          (t
+           (format t "~&; Rhizome: bar: no surface left; retrying for ~D s~%"
+                   *bar-surface-retry-deadline*)
+           (setf *bar-surfaceless-since* now
+                 *bar-surface-retry-delay* *bar-surface-retry-initial-delay*)))
+    (setf *bar-surface-retry-at* (+ now *bar-surface-retry-delay*))))
+
+(defun bar-surface-retry-due-p ()
+  "Whether surfaces may be opened now: true with no retry under way or
+once the retry delay has passed. Past *bar-surface-retry-deadline*, set
+*bar-running* NIL and return NIL."
+  (let ((now (funcall *bar-clock*)))
+    (cond ((null *bar-surfaceless-since*) t)
+          ((>= (- now *bar-surfaceless-since*) *bar-surface-retry-deadline*)
+           (format t "~&; Rhizome: bar: no surface for ~D s; stopping~%"
+                   *bar-surface-retry-deadline*)
+           (setf *bar-surfaceless-since* nil
+                 *bar-running* nil))
+          (t (>= now *bar-surface-retry-at*)))))
+
 (defun bar-layer-surface-handler (state layer-surface event-name args)
   "Handle events on the bar's layer surface."
   (case event-name
     (:configure
+     (when *bar-surfaceless-since*
+       (format t "~&; Rhizome: bar: surface restored~%")
+       (setf *bar-surfaceless-since* nil))
      (destructuring-bind (serial width height) args
        (let ((w (if (plusp width) width 0))
              (h (+ (config-getf '(:bar) :height :default 28)
@@ -1606,14 +1674,18 @@ surface's next commit."
            (bar-render state)
            (setf (gethash :mapped state) t)))))
     (:closed
-     ;; River closed this output's layer surface (the output went
-     ;; away, or the surface was killed). Drop THIS output's bar;
-     ;; the process only dies when no bars remain — the WM's
-     ;; supervisor restarts us within 15s if it comes to that.
-     (format t "~&; Rhizome: bar: layer surface closed by compositor~%")
+     ;; River closed this output's layer surface. Causes include:
+     ;;   - the output went away;
+     ;;   - an exclusive zone would leave less than half the output;
+     ;;   - the surface opened between one window manager stopping
+     ;;     and the next one starting.
+     ;; Drop this output's bar; with none left, retry until
+     ;; *bar-surface-retry-deadline*.
+     (unless *bar-surfaceless-since*
+       (format t "~&; Rhizome: bar: layer surface closed by compositor~%"))
      (bar-close-surface state)
      (when (zerop (hash-table-count *bar-output-states*))
-       (setf *bar-running* nil)))))
+       (bar-note-surfaceless)))))
 
 ;;; --- Change detection ---
 ;;;
@@ -1896,15 +1968,17 @@ buffer. River drops that output's exclusive zone with the surface."
 
 (defun bar-sync-visibility (state)
   "Open or close the bar's surfaces to match :bar-hidden in the WM
-snapshot: a bar on EVERY bound output, or none."
+snapshot: a bar on EVERY bound output, or none. While a surface retry
+is under way, re-open only as bar-surface-retry-due-p allows."
   (let ((hidden (getf (bar-snapshot) :bar-hidden))
         (outputs (gethash :outputs state)))
     (cond (hidden
+           (setf *bar-surfaceless-since* nil)
            (dolist (ostate (loop for o being the hash-values
                                     of *bar-output-states*
                                   collect o))
              (bar-close-surface ostate)))
-          (t
+          ((bar-surface-retry-due-p)
            (dolist (output outputs)
              (unless (gethash output *bar-output-states*)
                (bar-open-surface state output)))))))
