@@ -42,7 +42,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              frame-pacing \
              workspace-slide \
              bar-pointer-routing \
-             bar-adoption-build
+             bar-adoption-build \
+             compile-clean
 
 .PHONY: all build test install docs clean help
 
