@@ -258,10 +258,11 @@ motion (hover) and button (select) events."
                      ;; Left click: run the hovered item
                      (let ((idx *menu-hover*))
                        (if (and (>= idx 0) (< idx (length *menu-items*)))
-                           (let ((action (rest (nth idx *menu-items*))))
+                           (let ((action (rest (nth idx *menu-items*)))
+                                 (win *menu-window*))
                              (menu-close)
                              (when action
-                               (funcall action *menu-window*)))
+                               (funcall action win)))
                            (menu-close))))))
                 (t nil)))
             (wl:wl-proxy-hooks pointer))
@@ -362,9 +363,10 @@ the hover, Enter selects."
     (65293 ;; enter
      (let ((idx *menu-hover*))
        (when (and (>= idx 0) (< idx (length *menu-items*)))
-         (let ((action (rest (nth idx *menu-items*))))
+         (let ((action (rest (nth idx *menu-items*)))
+               (win *menu-window*))
            (menu-close)
-           (when action (funcall action *menu-window*))))
+           (when action (funcall action win))))
        t))
     (t nil)))
 

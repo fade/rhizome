@@ -574,3 +574,7 @@ stubbed river requests. Run with:
   error is logged by name, the remaining steps still run, and
   manage_finish / render_finish is sent exactly once, so the sequence
   never stays open; a normal pass runs its steps in order.
+- `window-menu-action.lisp` - a window-menu entry chosen with Enter or
+  with a left click runs on the window the menu was opened for, and
+  closing the menu still clears that window; the menu's Restore entry
+  restores a minimized window on both paths.
