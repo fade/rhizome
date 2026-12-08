@@ -43,6 +43,7 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              workspace-slide \
              bar-pointer-routing \
              bar-adoption-build \
+             bar-active-screen \
              compile-clean \
              rounded-surface
 
