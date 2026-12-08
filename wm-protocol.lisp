@@ -482,6 +482,11 @@ pass before the finish request."
 window management decisions to the compositor."
   (sequence-state-enter :managing)
 
+  ;; Self-heal first: windows on dead outputs (unplug races, stale
+  ;; takeover state) get adopted before any placement decisions
+  (with-sequence-step ("manage" "adopt-orphaned-windows")
+    (adopt-orphaned-windows))
+
   ;; Let the tiling engine apply window management decisions
   ;; (propose dimensions, set focus, set tiled state, etc.)
   (on-manage-sequence)

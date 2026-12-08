@@ -8,8 +8,8 @@
 
 (in-package #:rhizome)
 
-;; Remove this run's socket when the run exits, whether it passes,
-;; fails a case, or crashes
+;; Remove this run's socket when the run exits, whether it passes
+;; or fails a case
 (push (lambda ()
         (cffi:foreign-funcall
          "unlink" :string (format nil "/tmp/rhizome-test-reply-printing-~D.sock"

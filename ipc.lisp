@@ -337,7 +337,7 @@ decodes as U+FFFD."
 (defconstant +ipc-send-chunk+ 8192
   "Most octets passed to one send call. The kernel's unread count for a
 Unix stream socket falls only once the peer has read all of one send,
-so a reader taking 16 KB at a time shows progress on every read only
+so a reader taking 16 KiB at a time shows progress on every read only
 when each send is smaller than that.")
 
 (defun %ipc-client-flush (client)
@@ -420,12 +420,16 @@ for the main thread, whose reply IPC-CLIENT-DELIVER hands back. Held
 reply octets are sent as the socket takes them.
 
 A client that neither sends an octet nor reads a reply octet for the
-seconds IPC-CLIENT-IDLE-SECONDS returns is dropped, while time spent waiting for the
-main thread to answer does not count. After the client shuts its
-write side, queued replies are still sent for up to
+seconds IPC-CLIENT-IDLE-SECONDS returns is dropped. Time spent waiting
+for the main thread to answer does not count. After the client shuts
+its write side, queued replies are still sent for up to
 *IPC-CLIENT-LINGER-SECONDS*, as long as the client keeps reading
-them. A client that closes, fails, passes the output cap, or misses
-either deadline is closed at once and its queued replies are dropped.
+them. A client is closed at once, and its queued replies are dropped,
+when it
+- closes,
+- fails,
+- passes the output cap, or
+- misses either deadline.
 Every drop for a deadline logs one line naming the reason, the
 kernel's unread count, and the octets the WM still holds."
   (let ((client (make-ipc-client client-fd))

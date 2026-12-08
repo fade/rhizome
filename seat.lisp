@@ -441,6 +441,11 @@ names, else its object id, else none."
                        (let ((key (keyboard-key key *keyboard-modifier-mask*)))
                          (prefix-handle-key (key-keysym key)
                                             (key-modifiers key))))
+                      ;; A key with no keysym on the capture: log its
+                      ;; evdev code, as prefix-handle-key logs a name
+                      ((and *prefix-mode-active* (debug-events-p))
+                       (format t "~&; Rhizome [debug]: prefix key code=~D (no keysym)~%"
+                               key))
                       ;; The context menu (Escape/arrows/Enter)
                       ((and *menu-active* keysym)
                        (menu-handle-key keysym))

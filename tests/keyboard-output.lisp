@@ -183,8 +183,9 @@
           ;; --- Frame focus by direction into an empty frame ---
 
           (scene)
+          (focus-output samsung)
           (focus-frame-direction apple 1 :right)
-          (try "focus moved by direction into an empty frame stays on its output"
+          (try "focus moved by direction into the Apple's empty frame makes the Apple current"
                (lambda () (list (focused-window) (name (current-output))))
                '(nil :apple))
 
@@ -268,6 +269,17 @@
                :apple)
 
           (reset)
+          (bind-f12 (lambda () (enter-prefix-mode)))
+          (pointer-at samsung)
+          (enter-prefix-mode)
+          (pointer-at apple)
+          (prefix-handle-key +ko-f12+)
+          (try "a command that opens its own key sequence keeps it on the output at prefix entry"
+               (lambda () (list *prefix-mode-active* (name (current-output))))
+               '(t :samsung))
+          (exit-prefix-mode)
+
+          (reset)
           (bind-f12 (lambda () (focus-output apple :warp nil)))
           (pointer-at samsung)
           (enter-prefix-mode)
@@ -275,6 +287,26 @@
           (try "a command in the sequence that moves focus keeps its effect"
                (lambda () (list *prefix-mode-active* (name (current-output))))
                '(nil :apple))
+
+          (reset)
+          (bind-f12 (lambda () (push (name (current-output)) seen)))
+          (try "with niri output focus, crossing to an empty desktop mid-sequence keeps the sequence's output"
+               (lambda ()
+                 (let ((saved (config-getf '(:pointer) :output-focus)))
+                   (configure '(:pointer (:output-focus :niri)))
+                   (unwind-protect
+                        (progn
+                          (handle-seat-event seat :pointer-position
+                                             (+ (output-x samsung) 100) 100)
+                          (enter-prefix-mode)
+                          ;; The Apple shows no window: empty desktop
+                          (handle-seat-event seat :pointer-position
+                                             (+ (output-x apple) 100) 100)
+                          (prefix-handle-key +ko-f12+)
+                          (list *prefix-mode-active* seen))
+                     (configure (list :pointer
+                                      (list :output-focus saved))))))
+               '(nil (:samsung)))
 
           ;; --- Ending the sequence leaves no trace on the current output ---
 

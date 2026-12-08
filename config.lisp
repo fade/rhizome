@@ -242,8 +242,8 @@ Returns (values value found-p)."
                ;; Per head, also :mode "1920x1200@60" and :scale 1.5.
                )
     :ipc (:enabled t
-          ;; :client-idle-seconds drops a client that neither sends
-          ;; nor reads for that long; unset uses
+          ;; :client-idle-seconds sets how many seconds a client may
+          ;; neither send nor read before it is dropped; unset uses
           ;; *ipc-client-idle-seconds* (5)
           )
     ;; Slynk REPL server on 127.0.0.1 (M-x sly-connect). A :swank

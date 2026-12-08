@@ -211,9 +211,10 @@ Returns that output, or NIL when the pointer is on none."
 (defun pointer-motion-output-focus (seat)
   "Handle SEAT's pointer moving to its recorded position. A crossing
 onto another output stays pending until it acts or is dropped. Under
-:NIRI it acts once, when the pointer first rests on empty desktop on
-that output: it focuses the output without warping the pointer. It
-is dropped with no effect in any of these cases:
+:NIRI it acts once, at the first motion that finds the pointer on
+empty desktop on that output with no prefix key sequence running: it
+focuses the output without warping the pointer. It is dropped with no
+effect in any of these cases:
   - the output is already current;
   - the output's mode is :STUMPWM;
   - keyboard focus or the current output changed after the crossing.
@@ -232,6 +233,9 @@ keyboard."
                    (not (eq (output-focus-mode entered) :niri))
                    (eq entered (current-output)))
                (setf (gethash seat *pointer-entered-output*) nil))
+              (*key-sequence-output*
+               ;; The running key sequence keeps its output
+               nil)
               ((window-at-pointer seat)
                ;; Over a window: wait for empty desktop on this output
                nil)

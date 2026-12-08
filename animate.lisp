@@ -29,8 +29,8 @@
 
 (defvar *animation-clock* #'get-internal-real-time
   "Function of no arguments returning the current time in internal time
-units. Supplies glide start times and interpolation; frame pacing reads
-real time directly. Tests bind it to freeze or step time.")
+units. Supplies glide start times and interpolation. Tests bind it to
+freeze or step time.")
 
 (defun animations-enabled-p ()
   (config-getf '(:animations) :enabled :default t))

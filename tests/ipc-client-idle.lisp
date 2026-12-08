@@ -1,7 +1,7 @@
 ;;; ipc-client-idle.lisp: a client that neither reads its replies nor
 ;;; sends for *IPC-CLIENT-IDLE-SECONDS* is dropped, so it cannot keep
 ;;; other clients from being served; a client that reads slowly but
-;;; steadily, even 16 KB at a time, is kept and gets every reply; every
+;;; steadily, even 16 KiB at a time, is kept and gets every reply; every
 ;;; drop writes one log line naming its reason, the kernel's unread
 ;;; count, and the WM's queue. Each case runs a listening socket served
 ;;; by IPC-ACCEPT-LOOP and a thread that drains the command queue, as
@@ -130,7 +130,7 @@ SECONDS."
                  (uiop:split-string log :separator '(#\Newline))))
 
 (defun unread-client-case ()
-  "Client A sends enough big requests to queue more than 300 KB of
+  "Client A sends enough big requests to queue more than 300 KiB of
 replies and never reads or closes. Client B then sends (+ 1 2).
 Return B's reply, whether it came within *IDLE-SECONDS* + 2 seconds,
 and the drop log lines, as a list."
@@ -166,7 +166,7 @@ and the drop log lines, as a list."
     (append result (list (drop-lines log)))))
 
 (defun steady-reader-case (count)
-  "Client A sends COUNT big requests, then reads at most 64 KB every
+  "Client A sends COUNT big requests, then reads at most 64 KiB every
 half deadline until every reply is in or 20 seconds pass. Return the
 newline count, the octets received, and the drop log lines, as a
 list."
@@ -282,9 +282,9 @@ count, and the WM's queue."
 
     (destructuring-bind (newlines octets lines) (small-read-case 40)
       (format t "~&; small-read client drop log: ~S~%" lines)
-      (ok "a reader taking 16 KB at a time receives every reply"
+      (ok "a reader taking 16 KiB at a time receives every reply"
           (list newlines octets) (list 40 (* 40 +big-reply-octets+)))
-      (ok "a reader taking 16 KB at a time is not dropped" lines '()))
+      (ok "a reader taking 16 KiB at a time is not dropped" lines '()))
 
     (let ((lines (over-cap-case)))
       (format t "~&; output cap drop log: ~S~%" lines)

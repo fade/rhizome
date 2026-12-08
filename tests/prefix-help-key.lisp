@@ -2,8 +2,11 @@
 ;;; set-prefix-key moves it, ? shows the same bindings listing as
 ;;; C-t h b, it adds no top-level grab, and a user binding or unbind of
 ;;; ? overrides the default and holds through a rebuild of the
-;;; defaults and a move of the prefix key. River requests and surfaces
-;;; are stubbed; message records what it would show.
+;;; defaults and a move of the prefix key. One section presses the
+;;; prefix key through its river grab, then ? on the capture surface as
+;;; river delivers it: evdev 53 with Shift in the depressed mask. River
+;;; requests and surfaces are stubbed; message records what it would
+;;; show.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -43,6 +46,17 @@
                (when (and binding (null (binding-keymap binding)))
                  (call-binding binding (make-key-event (car (last keys)))))
                (first shown)))
+           (press-grab (spec)
+             ;; River's grab of SPEC's key firing :pressed, through the
+             ;; hook grab-key installs
+             (let ((grab (grab-key :seat-proxy (first (kbd spec)) nil)))
+               (dolist (hook (wl:wl-proxy-hooks grab))
+                 (funcall hook :pressed))))
+           (keyboard-event (keyboard &rest event)
+             ;; One wl_keyboard EVENT through the hooks
+             ;; setup-keyboard-handler installs on KEYBOARD
+             (dolist (hook (wl:wl-proxy-hooks keyboard))
+               (apply hook event)))
            (listing ()
              ;; The message describe-prefix-bindings shows
              (setf shown '())
@@ -57,6 +71,17 @@
           (lambda (fmt &rest args)
             (push (apply #'format nil fmt args) shown)
             nil))
+    (setf (symbol-function 'rwm:river-xkb-bindings-v1.get-xkb-binding)
+          (lambda (&rest args)
+            (declare (ignore args))
+            (make-instance 'wl:wl-proxy))
+          (symbol-function 'rwm:river-xkb-binding-v1.enable)
+          (lambda (&rest args) (declare (ignore args)) nil))
+    ;; The capture surface needs a compositor: arm the sequence state
+    ;; without it
+    (setf (symbol-function 'prefix-capture-available-p) (lambda () t)
+          (symbol-function 'open-prefix-capture-surface)
+          (lambda () (setf *prefix-mode-active* t)))
     (setf *xkb-bindings-proxy* nil
           *prefix-mode-active* nil
           *prefix-current-map* nil
@@ -89,6 +114,30 @@
       (ok "no top-level grab carries ?"
           (remove 63 grabs :key #'key-keysym :test-not #'eql)
           nil))
+
+    ;; --- C-t ? as river delivers it ---
+    ;; C-t arrives as its grab firing; ? arrives on the capture surface
+    ;; as evdev 53 with Shift (xkb mask bit 0) depressed
+    (setf *seats* (make-hash-table)
+          *grabbed-keys* (make-hash-table :test 'equal)
+          *active-bindings* nil)
+    (let ((keyboard (make-instance 'wl:wl-proxy))
+          (expected (listing)))
+      (setup-keyboard-handler nil keyboard)
+      (setf shown '())
+      (press-grab "C-t")
+      (ok "the C-t grab enters the prefix map"
+          (list *prefix-mode-active* (eq *prefix-root-map* *prefix-map*))
+          '(t t))
+      (keyboard-event keyboard :modifiers 0 1 0 0 0)
+      (keyboard-event keyboard :key 0 0 53 :pressed)
+      (keyboard-event keyboard :key 0 0 53 :released)
+      (keyboard-event keyboard :modifiers 0 0 0 0 0)
+      (ok "C-t then Shift+evdev 53 shows the listing and ends the sequence"
+          (list (first shown) *prefix-mode-active*)
+          (list expected nil)))
+    (setf *grabbed-keys* (make-hash-table :test 'equal)
+          *active-bindings* nil)
 
     ;; --- ? follows the prefix key ---
     (set-prefix-key "C-'")

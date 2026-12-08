@@ -69,10 +69,12 @@
                  ;; (all-outputs)) names it
                  (setf first-output (make-instance 'rhizome-output
                                                    :proxy :first :x 0 :y 0
-                                                   :width 2560 :height 1440)
+                                                   :width 2560 :height 1440
+                                                   :wl-output-name "DP-1")
                        second-output (make-instance 'rhizome-output
                                                     :proxy :second :x 2560 :y 0
-                                                    :width 1920 :height 1080)
+                                                    :width 1920 :height 1080
+                                                    :wl-output-name "HDMI-A-1")
                        seat (make-instance 'rhizome-seat :proxy :seat)
                        (gethash :first *outputs*) first-output
                        (gethash :second *outputs*) second-output
@@ -132,11 +134,19 @@
              '(nil (1 9)))
 
         (scene)
-        (press-key (prefix-key) seat)
-        (prefix-handle-key (char-code #\0))
-        (try "a prefix digit with no workspace leaves both outputs' workspaces alone"
-             (lambda () (workspaces))
-             '(1 1))
+        (try "a prefix digit with no workspace names the range of the output focus moved to"
+             (lambda ()
+               (let ((said '())
+                     (stub (symbol-function 'message)))
+                 (setf (symbol-function 'message)
+                       (lambda (control &rest args)
+                         (push (apply #'format nil control args) said)))
+                 (unwind-protect
+                      (progn (press-key (prefix-key) seat)
+                             (prefix-handle-key (char-code #\0)))
+                   (setf (symbol-function 'message) stub))
+                 (list (workspaces) said)))
+             '((1 1) ("no workspace 0: HDMI-A-1 has 1-9")))
 
         ;; --- MOD with a digit ---
 
@@ -154,11 +164,11 @@
              (lambda () (workspaces))
              '(1 4))
 
+        (scene)
+        (switch-to-workspace-number 5 first-output)
         (try "a workspace number with an output named switches that output"
-             (lambda ()
-               (switch-to-workspace-number 5 first-output)
-               (workspaces))
-             '(5 4))))
+             (lambda () (workspaces))
+             '(5 1))))
 
     (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
     (unless (zerop fail) (uiop:quit 1))))

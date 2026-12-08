@@ -2407,15 +2407,28 @@ child, or one adopted from a previous WM."
   "Pathname of the bar process's log file, in the cache directory."
   (merge-pathnames #P"bar.log" (cache-directory)))
 
+(defun rhizome-binary-path ()
+  "Pathname of the deployed rhizome binary that spawned us, when we
+ARE one (the binary invokes itself as the bar process - no SBCL, no
+quickload, no cold-start penalty). NIL when running from source."
+  (let ((self (first sb-ext:*posix-argv*)))
+    (and self
+         (string/= (pathname-name self) "sbcl")
+         (probe-file self))))
+
 (defun bar-launch-argv ()
-  "The argv that starts the bar process. Name the running core with
---core: without it, the SBCL runtime loads ./sbcl.core from the
-working directory in preference to its installed core."
-  (list "sbcl"
-        "--core" (sb-ext:native-namestring sb-ext:*core-pathname*)
-        "--non-interactive"
-        "--eval" "(ql:quickload :rhizome)"
-        "--eval" "(rhizome:run-bar)"))
+  "The argv that starts the bar process. Deployed binary: the binary
+spawns ITSELF with --bar (instant - everything is in the image).
+From source: name the running core with --core - without it, the
+SBCL runtime loads ./sbcl.core from the working directory in
+preference to its installed core."
+  (or (let ((bin (rhizome-binary-path)))
+        (and bin (list (sb-ext:native-namestring bin) "--bar")))
+      (list "sbcl"
+            "--core" (sb-ext:native-namestring sb-ext:*core-pathname*)
+            "--non-interactive"
+            "--eval" "(ql:quickload :rhizome)"
+            "--eval" "(rhizome:run-bar)")))
 
 (defun launched-bar-pid (process)
   "The pid of PROCESS, a bar launched with uiop:launch-program, or NIL

@@ -29,6 +29,8 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              module-sources output-rules-by-name output-hotplug find-output-pointer border-colours \
              display-layout connector-match \
              ipc-socket-path ipc-command-args example-config layout-rule-frames \
+             ipc-reply-printing ipc-reply-frame-tree ipc-reply-framing ipc-request-decoding \
+             ipc-client-lifecycle ipc-slow-client ipc-client-idle \
              compositor-loss launch-directory bar-launch-core \
              multi-head output-focus ribbon-clip fullscreen-toggle frame-adoption bindings-overridable frame-outline titlebars xdg-paths bar-system-modules fselect colon-command \
              mouse-focus \
@@ -38,15 +40,11 @@ SUITES    := animations decorations surface window-rules window-rules-reload flo
              theme-cues \
              theme-pack \
              kill-client \
-             ipc-reply-printing \
-             ipc-reply-frame-tree \
              frame-cycling \
              frame-cycling-heads \
              stumpwm-aliases \
-             ipc-client-lifecycle ipc-reply-framing ipc-request-decoding ipc-slow-client \
              frame-cycle-skip-empty \
              stumpwm-group-eval-exec \
-             ipc-client-idle \
              notifications \
              scratchpads \
              wallpaper \
@@ -96,6 +94,16 @@ help:
 	@echo "  make docs     rebuild docs/testing-day.pdf"
 	@echo "  make clean    purge the project's fasl cache"
 	@echo "Variables: SBCL, TYPST, SUITES (space-separated suite list)"
+
+binary:
+	@echo ";;; Building the standalone rhizome binary (deploy)..."
+	@mkdir -p bin
+	@$(SBCL) --non-interactive \
+	   --eval '(ql:quickload :rhizome)' \
+	   --eval '(setf rhizome::*bar-process-mode* t)' \
+	   --eval "(setf rhizome::*rhizome-version* \"$$(git describe --tags --abbrev=0 | sed 's/^v//')\")" \
+	   --eval '(sb-ext:save-lisp-and-die "bin/rhizome" :executable t :compression t :toplevel (function rhizome:main))'
+	@echo ";;; binary OK: bin/rhizome (run: bin/rhizome | bin/rhizome --bar | bin/rhizome --version)"
 
 build:
 	@echo ";;; Building rhizome (compile check)..."
