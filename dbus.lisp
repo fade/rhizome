@@ -631,10 +631,15 @@ the protocol maximum."
              (fields-len (u32 12))
              (header-size (* 8 (ceiling (+ 16 fields-len) 8)))
              (total (+ header-size body-len)))
-        (when (or (> fields-len +dbus-max-array-bytes+)
-                  (> total +dbus-max-message-length+))
+        (when (> fields-len +dbus-max-array-bytes+)
+          (format t "~&; Rhizome: dbus: header fields length ~D past the ~
+protocol maximum array length ~D; closing~%"
+                  fields-len +dbus-max-array-bytes+)
+          (return-from dbus-read-message nil))
+        (when (> total +dbus-max-message-length+)
           (format t "~&; Rhizome: dbus: message length ~D past the ~
-protocol maximum; closing~%" total)
+protocol maximum message length ~D; closing~%"
+                  total +dbus-max-message-length+)
           (return-from dbus-read-message nil))
         (when (or (= (aref fixed 0) (char-code #\B))
                   (> total *dbus-max-message-bytes*))
@@ -731,29 +736,42 @@ them in arrival order."
           (nconc (dbus-connection-queue conn) (list item)))))
 
 (defun dbus-reader-loop (conn)
-  "The reader thread: read messages, complete pending calls,
-enqueue everything else in arrival order for the main-loop drain.
-Exits when the socket closes, marking the connection down, queueing
-:CLOSED after every message read, and waking the drain."
+  "The reader thread. For each message read:
+- complete the pending call a reply or error answers;
+- drop an :UNPARSEABLE message;
+- enqueue anything else, in arrival order, for the main-loop drain.
+DBUS-READ-MESSAGE returns NIL at end of file, on a read error, and on
+a header it cannot frame. On a NIL read, before returning:
+- mark the connection down;
+- queue :CLOSED after every message read;
+- wake the drain.
+On every exit, a NIL read or a non-local exit, shut the socket down;
+the connection ends at the bus, which releases every name CONN owns.
+The descriptor stays open; DBUS-DISCONNECT closes it."
   (let ((fd (dbus-connection-fd conn)))
-    (loop
-      (let ((msg (dbus-read-message fd)))
-        (when (null msg)
-          (setf (dbus-connection-running conn) nil)
-          (dbus-enqueue conn :closed)
-          (bt:condition-notify (dbus-connection-queue-cond conn))
-          (return))
-        (cond
-          ((eq msg :unparseable))
-          ((and (member (dbus-message-type msg)
-                        (list +dbus-msg-return+ +dbus-msg-error+))
-                (message-field msg 5))
-           (bt:with-lock-held ((dbus-connection-lock conn))
-             (setf (gethash (message-field msg 5)
-                            (dbus-connection-pending conn))
-                   msg)))
-          (t
-           (dbus-enqueue conn msg)))))))
+    (unwind-protect
+         (loop
+           (let ((msg (dbus-read-message fd)))
+             (when (null msg)
+               (setf (dbus-connection-running conn) nil)
+               (dbus-enqueue conn :closed)
+               (bt:condition-notify (dbus-connection-queue-cond conn))
+               (return))
+             (cond
+               ((eq msg :unparseable))
+               ((and (member (dbus-message-type msg)
+                             (list +dbus-msg-return+ +dbus-msg-error+))
+                     (message-field msg 5))
+                (bt:with-lock-held ((dbus-connection-lock conn))
+                  (setf (gethash (message-field msg 5)
+                                 (dbus-connection-pending conn))
+                        msg)))
+               (t
+                (dbus-enqueue conn msg)))))
+      ;; SHUT_RDWR; a second shutdown of the socket is harmless whether
+      ;; DBUS-DISCONNECT runs before or after this one, and it closes FD
+      ;; only after joining this thread
+      (cffi:foreign-funcall "shutdown" :int fd :int 2 :int))))
 
 (defun dbus-await-reply (conn serial &optional (timeout 5))
   "Block until the reply to SERIAL arrives (or TIMEOUT seconds)."
