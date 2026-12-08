@@ -1096,8 +1096,10 @@ process. Killing a process also closes every other window it owns.
 =kill= sends nothing, and shows the reason, when:
 
 - river reported no id for the window, or the id is 1 or lower;
-- the id belongs to the window manager or to river;
-- =/proc= has no entry for the id.
+- the id belongs to the window manager, to its parent process (the
+  respawn loop), or to river, the compositor at the other end of the
+  Wayland socket;
+- =/proc= has no entry for the id;
 - the argument names a signal other than =9=, =kill=, =15=, or =term=.
 
 From Lisp, =(rhizome:kill-client window :signal :kill)= does the same

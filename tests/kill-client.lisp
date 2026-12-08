@@ -92,6 +92,51 @@ string."
       (refuses "pid 1" 1)
       (refuses "own pid" (sb-posix:getpid))
       (refuses "parent pid" (sb-posix:getppid))
+      (ok "the parent refusal names the parent process"
+          (let ((text (call (lambda ()
+                              (kill-client-refusal (sb-posix:getppid) :term)))))
+            (and (stringp text) (search "parent process" text) t))
+          t)
+
+      ;; The compositor is the Wayland socket's peer. When a respawn
+      ;; loop runs rhizome, the parent process is the loop, not the
+      ;; compositor. A cat child stands in for the compositor and ends
+      ;; when its input closes.
+      (let* ((stand-in (sb-ext:run-program "/bin/cat" '()
+                                           :input :stream :output nil
+                                           :error nil :wait nil))
+             (pid (sb-ext:process-pid stand-in))
+             (real-compositor-pid (and (fboundp 'compositor-pid)
+                                       (symbol-function 'compositor-pid))))
+        (setf (symbol-function 'compositor-pid) (lambda () pid))
+        (ok "precondition: the stand-in compositor is not the parent"
+            (= pid (sb-posix:getppid)) nil)
+        (refuses "compositor pid" pid)
+        (ok "the refusal names the compositor"
+            (call (lambda () (kill-client-refusal pid :term)))
+            (format nil "process id ~D is the compositor" pid))
+        (if real-compositor-pid
+            (setf (symbol-function 'compositor-pid) real-compositor-pid)
+            (fmakunbound 'compositor-pid))
+        (close (sb-ext:process-input stand-in))
+        (sb-ext:process-wait stand-in))
+      (ok "with no display the compositor pid is unknown"
+          (call (lambda () (let ((*display* nil)) (compositor-pid))))
+          nil)
+      (ok "a socket peer's pid comes from SO_PEERCRED"
+          (cffi:with-foreign-object (fds :int 2)
+            ;; AF_UNIX, SOCK_STREAM
+            (cffi:foreign-funcall "socketpair" :int 1 :int 1 :int 0
+                                               :pointer fds :int)
+            (let ((a (cffi:mem-aref fds :int 0))
+                  (b (cffi:mem-aref fds :int 1)))
+              (unwind-protect (call (lambda () (socket-peer-pid a)))
+                (sb-posix:close a)
+                (sb-posix:close b))))
+          (sb-posix:getpid))
+      (ok "a bad fd gives no peer pid"
+          (call (lambda () (socket-peer-pid -1)))
+          nil)
       (let ((gone (sb-ext:process-pid
                    (sb-ext:run-program "/bin/true" '() :wait t))))
         (ok "precondition: the reaped pid has no /proc entry"
