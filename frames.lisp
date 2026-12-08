@@ -687,15 +687,17 @@ ribbon or a floating workspace, or the output expose is open on."
 
 (defun frame-cycle-fullscreen-windows (output workspace)
   "The fullscreen windows of WORKSPACE on OUTPUT that are on screen:
-unminimized, and either floating or the window their frame shows."
+unminimized, and either floating, the window their frame shows, or a
+ribbon column in view (scroll-window-in-view-p)."
   (remove-if-not (lambda (win)
                    (and (window-fullscreen-p win)
                         (not (window-minimized-p win))
                         (or (window-floating-p win)
                             (let ((frame (window-frame win)))
-                              (and frame
-                                   (eq (frame-current-window frame)
-                                       win))))))
+                              (if frame
+                                  (eq (frame-current-window frame) win)
+                                  (scroll-window-in-view-p
+                                   output workspace win))))))
                  (windows-on-workspace output workspace)))
 
 (defun frame-cycle-current-target (output)

@@ -8,6 +8,8 @@
 ;;;   takes focus;
 ;;; - starting on a ribbon output moves to the first stop after it
 ;;;   (fprev: the last stop before it);
+;;; - a fullscreen ribbon column in view is its output's stop; one
+;;;   scrolled out of view is not;
 ;;; - a lone ribbon output whose dormant frame tree is split: fnext and
 ;;;   fprev return NIL and leave keyboard focus where it was;
 ;;; - an output showing fullscreen windows: they are its only stops and
@@ -240,6 +242,39 @@
             (check "ribbon with a fullscreen float: no ribbon column took focus"
                    (intersection focused (list r1 r2)) nil)
             (remhash (window-proxy fs) *windows*))))
+
+      ;; --- a ribbon whose on-screen column window is fullscreen:
+      ;; [a | b] tiled on the left; on the right, columns r1 and r2 in
+      ;; view and r3 scrolled out of it ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (a (new-window :a left)) (b (new-window :b left))
+             (r1 (new-window :r1 right)) (r2 (new-window :r2 right))
+             (r3 (new-window :r3 right)))
+        (two-frames left a b)
+        (make-ribbon right (list r1 r2 r3))
+        (setf (window-fullscreen-p r1) t)
+        (focus-only b)
+        (check "ribbon fullscreen column: fnext from the last frame lands on it"
+               (progn (fnext) (focus-name)) :r1)
+        (check "ribbon fullscreen column: the keyboard output follows"
+               (eq *selected-output* right) t)
+        (check "ribbon fullscreen column: fnext then leaves the output"
+               (progn (fnext) (focus-name)) :a)
+        (check "ribbon fullscreen column: fprev lands on it"
+               (progn (fprev) (focus-name)) :r1)
+        (check "ribbon fullscreen column: no other column took focus"
+               (intersection focused (list r2 r3)) nil)
+        ;; A fullscreen column scrolled out of view is no stop
+        (setf (window-fullscreen-p r1) nil
+              (window-fullscreen-p r3) t
+              focused '())
+        (focus-only b)
+        (check "ribbon fullscreen column out of view: fnext passes over the ribbon"
+               (progn (fnext) (focus-name)) :a)
+        (check "ribbon fullscreen column out of view: it never took focus"
+               (member r3 focused) nil))
 
       ;; --- a lone ribbon output over a split dormant tree ---
       (fresh-world)
