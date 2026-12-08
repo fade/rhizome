@@ -157,6 +157,15 @@ as DBUS-CONNECT leaves one after Hello."
          (cffi:with-foreign-pointer (buf 1)
            (zerop (%sock-read fd buf 1))))))
 
+(defun test-readable-p (fd &optional (seconds 2))
+  "T when FD has input, or end of file, within SECONDS."
+  (cffi:with-foreign-object (pfd :char 8)
+    (setf (cffi:mem-ref pfd :int 0) fd
+          (cffi:mem-ref pfd :short 4) 1   ; POLLIN
+          (cffi:mem-ref pfd :short 6) 0)
+    (plusp (cffi:foreign-funcall "poll" :pointer pfd :unsigned-long 1
+                                 :int (round (* seconds 1000)) :int))))
+
 (defun test-ids-and-markup ()
   (test-reset)
   (ok "the first notification gets id 1"
@@ -602,7 +611,54 @@ recording instead of sending."
                                 (equal (car (last (test-wm-lines)))
                                        "notification-hide 3")))
                             t)
-                       t)))
+                       t)
+                   (flet ((notify-image (summary side)
+                            ;; Notify with a SIDE x SIDE RGBA image-data
+                            ;; hint; return the reply
+                            (dbus-call client +notify-name+ +notify-path+
+                                       +notify-iface+ "Notify"
+                                       :signature "susssasa{sv}i"
+                                       :values (list "test-app" 0 "" summary ""
+                                                     nil
+                                                     (list
+                                                       (list "image-data"
+                                                             (cons "(iiibiiay)"
+                                                                   (list side side
+                                                                         (* 4 side)
+                                                                         t 8 4
+                                                                         (make-list
+                                                                           (* 4 side side)
+                                                                           :initial-element 0)))))
+                                                     0)
+                                       :timeout 5)))
+                     ;; 1100x1100 RGBA is past the 4 MiB message limit
+                     (ok "a Notify past the message limit gets LimitsExceeded"
+                         (test-call-error (notify-image "Huge" 1100))
+                         "org.freedesktop.DBus.Error.LimitsExceeded")
+                     (ok "the server connection queues at most 64 messages of 8 MiB in all"
+                         (and *notify-conn*
+                              (list (dbus-connection-queue-limit *notify-conn*)
+                                    (dbus-connection-queue-byte-limit
+                                      *notify-conn*)))
+                         (list 64 (* 8 1024 1024)))
+                     (ok "the server connection survives an oversized Notify"
+                         (and *notify-conn*
+                              (dbus-connection-running *notify-conn*)
+                              t)
+                         t)
+                     ;; an avatar or album art: 256x256 RGBA, 262144 bytes
+                     (let ((reply (notify-image "Avatar" 256)))
+                       (ok "a Notify with a 256x256 image-data hint gets the next id"
+                           (and reply (dbus-message-body reply))
+                           '(4)))
+                     (ok "a Notify with a 256x256 image-data hint is shown"
+                         (and (test-await
+                                (lambda ()
+                                  (find-if (lambda (line)
+                                             (search "Avatar" line))
+                                           (test-wm-lines))))
+                              t)
+                         t))))
             (setf running nil)
             (when drainer (bt:join-thread drainer))
             (notifications-stop)
@@ -667,6 +723,15 @@ after them is answered."
                    (mapcar #'dbus-message-serial queued) '(7))
                (ok "the reader thread keeps reading after them"
                    (bt:thread-alive-p (dbus-connection-thread conn)) t))
+             (let ((refusal (and (test-readable-p theirs)
+                                 (dbus-read-message theirs))))
+               (ok "the oversized call gets a LimitsExceeded error reply"
+                   (and refusal
+                        (list (dbus-message-type refusal)
+                              (message-field refusal 5)
+                              (message-field refusal 4)))
+                   (list +dbus-msg-error+ 3
+                         "org.freedesktop.DBus.Error.LimitsExceeded")))
              (setf *notify-conn* conn)
              (notifications-drain)
              (setf *notify-conn* nil)

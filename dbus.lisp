@@ -316,11 +316,14 @@ Returns (values type-tree next-index)."
        (dbus-buffer-p buffer (type-alignment (second type)))
        (let ((start (fill-pointer buffer))
              (first t))
-         (dolist (elem value)
-           (unless first
-             (dbus-buffer-p buffer (type-alignment (second type))))
-           (setf first nil)
-           (dbus-marshal buffer (second type) elem))
+         ;; VALUE is a list, or a vector such as a decoded ay
+         (map nil
+              (lambda (elem)
+                (unless first
+                  (dbus-buffer-p buffer (type-alignment (second type))))
+                (setf first nil)
+                (dbus-marshal buffer (second type) elem))
+              value)
          (dotimes (i 4)
            (setf (aref buffer (+ len-pos i))
                  (ldb (byte 8 (* 8 i))
@@ -343,7 +346,8 @@ Returns (values type-tree next-index)."
 
 (defun dbus-unmarshal (bytes type &optional (offset 0))
   "Read a value of TYPE from BYTES at OFFSET.
-Returns (values value new-offset)."
+Returns (values value new-offset). An array of bytes (ay) decodes to
+an (unsigned-byte 8) vector; every other array decodes to a list."
   (macrolet ((aligned (alignment)
               `(let ((pad (mod (- ,alignment (mod offset ,alignment))
                                ,alignment)))
@@ -404,6 +408,14 @@ Returns (values value new-offset)."
          (incf offset pad)
          (let ((end (+ offset len))
                (elems nil))
+           (when (equal (second type) '(:byte))
+             ;; one byte of heap per byte on the wire, not a cons each
+             (when (> end (length bytes))
+               (error "byte array of ~D bytes runs past the message" len))
+             (let ((octets (make-array len
+                                       :element-type '(unsigned-byte 8))))
+               (replace octets bytes :start2 offset :end2 end)
+               (return-from dbus-unmarshal (values octets end))))
            (loop while (< offset end)
                  do (multiple-value-bind (v new)
                         (dbus-unmarshal bytes (second type) offset)
@@ -435,8 +447,9 @@ Returns (values value new-offset)."
 
 (defstruct dbus-message
   "One framed DBus message. FIELDS is an alist of
-(header-field-code . value); BODY holds decoded Lisp values."
-  type serial fields body)
+(header-field-code . value); BODY holds decoded Lisp values. SIZE is
+the message's length on the wire in bytes, 0 when not read from one."
+  type serial fields body (size 0))
 
 (defun message-field (message code)
   "The value of header field CODE, or NIL."
@@ -495,41 +508,58 @@ header FIELD-CODES parallel the wire field codes."
       (loop for b across body do (vector-push-extend b buffer))
       buffer)))
 
-(defun parse-message (bytes)
-  "Parse a complete message from BYTES."
-  (let* ((type (aref bytes 1))
-         (body-len (+ (aref bytes 4) (ash (aref bytes 5) 8)
-                      (ash (aref bytes 6) 16) (ash (aref bytes 7) 24)))
-         (serial (+ (aref bytes 8) (ash (aref bytes 9) 8)
-                    (ash (aref bytes 10) 16) (ash (aref bytes 11) 24))))
+(defun parse-message-header (bytes)
+  "Parse the fixed header and the header fields of the message in
+BYTES, which may end where the body starts. Return (values message
+offset): a DBUS-MESSAGE with no body, and the offset just past the
+header fields."
+  (let ((type (aref bytes 1))
+        (serial (+ (aref bytes 8) (ash (aref bytes 9) 8)
+                   (ash (aref bytes 10) 16) (ash (aref bytes 11) 24))))
     (multiple-value-bind (fields-raw offset)
         (dbus-unmarshal bytes '(:array (:struct (:byte) (:variant))) 12)
-      (let* ((fields (loop for (code variant) in fields-raw
-                           collect (cons code (cdr variant))))
-             (msg (make-dbus-message :type type :serial serial
-                                     :fields fields))
-             (sig (message-field msg 8)))
-        (when (and sig (plusp (length sig)))
-          ;; the body starts at the next 8-byte boundary
-          (let* ((body-start (* 8 (ceiling offset 8)))
-                 (decoded nil)
-                 (pos body-start))
-            (dolist (type-tree (parse-dbus-signatures sig))
-              (multiple-value-bind (v new)
-                  (dbus-unmarshal bytes type-tree pos)
-                (push v decoded)
-                (setf pos new)))
-            (setf (dbus-message-body msg) (nreverse decoded))))
-        msg))))
+      (values (make-dbus-message
+                :type type :serial serial
+                :fields (loop for (code variant) in fields-raw
+                              collect (cons code (cdr variant))))
+              offset))))
+
+(defun parse-message (bytes)
+  "Parse a complete message from BYTES."
+  (multiple-value-bind (msg offset) (parse-message-header bytes)
+    (let ((sig (message-field msg 8)))
+      (when (and sig (plusp (length sig)))
+        ;; the body starts at the next 8-byte boundary
+        (let ((decoded nil)
+              (pos (* 8 (ceiling offset 8))))
+          (dolist (type-tree (parse-dbus-signatures sig))
+            (multiple-value-bind (v new)
+                (dbus-unmarshal bytes type-tree pos)
+              (push v decoded)
+              (setf pos new)))
+          (setf (dbus-message-body msg) (nreverse decoded))))
+      msg)))
 
 ;;; --- Connection ---
 
 (defparameter *dbus-connection* nil
   "The WM's session-bus connection, or NIL.")
 
+(defparameter *dbus-max-queued-messages* 256
+  "Incoming messages a connection queues at most by default. Past it,
+the reader drops each new message; the :CLOSED marker is always
+queued.")
+
 (defstruct dbus-connection
   fd lock pending (next-serial 0) queue queue-lock queue-cond
-  running thread unique-name)
+  running thread unique-name
+  ;; longest message the reader parses; NIL for *DBUS-MAX-MESSAGE-BYTES*
+  (max-message-bytes nil)
+  (queue-limit *dbus-max-queued-messages*)
+  ;; most wire bytes the queued messages may total; NIL for no limit
+  (queue-byte-limit nil)
+  ;; true from a dropped message until the queue next takes one
+  (queue-overflow nil))
 
 (defun dbus-bus-path ()
   "The session bus socket path: the path of the first unix:path= entry in
@@ -601,12 +631,16 @@ the socket-write result — callers match replies on this)."
   "Longest message DBUS-READ-MESSAGE parses, in bytes. A longer one
 within the protocol maximum is read past and dropped.")
 
-(defun dbus-read-message (fd)
+(defun dbus-read-message (fd &optional (max-bytes *dbus-max-message-bytes*))
   "Read one message from FD and return it as a DBUS-MESSAGE.
 Return :UNPARSEABLE for a message that is read whole and dropped:
 PARSE-MESSAGE rejects it, it is big-endian, or it is longer than
-*DBUS-MAX-MESSAGE-BYTES*. The bytes of a dropped message are consumed,
-so the next message on FD still reads.
+MAX-BYTES. The bytes of a dropped message are consumed,
+so the next message on FD still reads. For a method call longer than
+MAX-BYTES that expects a reply, is little-endian, and has header fields
+that fit MAX-BYTES and parse, the second value is a DBUS-MESSAGE
+holding those fields and no body, for an error reply. A big-endian
+call gets no second value, so it is dropped with no reply.
 Return NIL at end of file, on a read error, and on a header that
 cannot frame a message: an unknown byte-order mark, or lengths past
 the protocol maximum."
@@ -644,29 +678,59 @@ protocol maximum message length ~D; closing~%"
                   total +dbus-max-message-length+)
           (return-from dbus-read-message nil))
         (when (or (= (aref fixed 0) (char-code #\B))
-                  (> total *dbus-max-message-bytes*))
-          (return-from dbus-read-message
-            (if (sock-skip fd (- total 16))
-                (progn
-                  (format t "~&; Rhizome: dbus: dropped a ~:[~;big-endian ~]~
-message of ~D bytes~%" (= (aref fixed 0) (char-code #\B)) total)
-                  :unparseable)
-                nil)))
+                  (> total max-bytes))
+          (let* ((big-endian (= (aref fixed 0) (char-code #\B)))
+                 ;; the header of a little-endian method call that
+                 ;; expects a reply (flag 1 is NO_REPLY_EXPECTED), when
+                 ;; the header alone fits MAX-BYTES
+                 (header
+                   (when (and (not big-endian)
+                              (= (aref fixed 1) +dbus-msg-call+)
+                              (not (logtest (aref fixed 2) 1))
+                              (<= header-size max-bytes))
+                     (let ((rest (if (> header-size 16)
+                                     (sock-read-exact fd (- header-size 16))
+                                     #())))
+                       (unless rest
+                         (return-from dbus-read-message nil))
+                       (let ((all (make-array header-size
+                                              :element-type
+                                              '(unsigned-byte 8))))
+                         (replace all fixed)
+                         (replace all rest :start1 16)
+                         all)))))
+            (unless (sock-skip fd (- total (if header header-size 16)))
+              (return-from dbus-read-message nil))
+            (format t "~&; Rhizome: dbus: dropped a ~:[~;big-endian ~]~
+message of ~D bytes~%" big-endian total)
+            (return-from dbus-read-message
+              (values :unparseable
+                      (and header
+                           (handler-case (parse-message-header header)
+                             (serious-condition () nil)))))))
         (let ((rest (if (> total 16) (sock-read-exact fd (- total 16)) #())))
           (unless rest
             (return-from dbus-read-message nil))
           (let ((all (make-array total :element-type '(unsigned-byte 8))))
             (replace all fixed)
             (replace all rest :start1 16)
-            (handler-case (parse-message all)
+            (handler-case (let ((msg (parse-message all)))
+                            (setf (dbus-message-size msg) total)
+                            msg)
               (serious-condition (e)
                 (format t "~&; Rhizome: dbus: dropped a message that ~
 does not parse: ~A~%" e)
                 :unparseable))))))))
 
-(defun dbus-connect (&key (path (dbus-bus-path)))
+(defun dbus-connect (&key (path (dbus-bus-path)) max-message-bytes
+                          (queue-limit *dbus-max-queued-messages*)
+                          queue-byte-limit)
   "Connect and authenticate to the session bus. Returns a
-DBUS-CONNECTION, or NIL on failure."
+DBUS-CONNECTION, or NIL on failure. MAX-MESSAGE-BYTES is the longest
+incoming message the connection parses, NIL for
+*DBUS-MAX-MESSAGE-BYTES*; QUEUE-LIMIT is the most incoming messages it
+queues, and QUEUE-BYTE-LIMIT, when not NIL, the most wire bytes they
+may total (see DBUS-ENQUEUE)."
   (let ((fd (sock-connect-unix path)))
     (unless fd
       (format t "~&; Rhizome: dbus: cannot connect to ~A~%" path)
@@ -681,7 +745,10 @@ DBUS-CONNECTION, or NIL on failure."
                   :queue nil
                   :queue-lock (bt:make-lock "dbus-queue")
                   :queue-cond (bt:make-condition-variable)
-                  :running t)))
+                  :running t
+                  :max-message-bytes max-message-bytes
+                  :queue-limit queue-limit
+                  :queue-byte-limit queue-byte-limit)))
       ;; The reader thread must be running BEFORE any call goes
       ;; out: replies arrive asynchronously and someone has to be
       ;; reading the socket when they do
@@ -730,18 +797,55 @@ every name CONN owns. Messages still queued are dropped."
   nil)
 
 (defun dbus-enqueue (conn item)
-  "Append ITEM to CONN's incoming queue under its queue lock. The queue
-holds messages oldest first, so a consumer that pops the head handles
-them in arrival order."
-  (bt:with-lock-held ((dbus-connection-queue-lock conn))
-    (setf (dbus-connection-queue conn)
-          (nconc (dbus-connection-queue conn) (list item)))))
+  "Append ITEM to CONN's incoming queue under its queue lock and return
+T, or drop ITEM and return NIL when the queue already holds
+DBUS-CONNECTION-QUEUE-LIMIT items, or when ITEM's wire size would take
+the queued messages past DBUS-CONNECTION-QUEUE-BYTE-LIMIT bytes.
+:CLOSED is never dropped. The first drop after the queue last took an
+item logs one line. The queue holds messages oldest first, so a
+consumer that pops the head handles them in arrival order."
+  (let ((log nil))
+    (prog1
+        (bt:with-lock-held ((dbus-connection-queue-lock conn))
+          (let* ((queue (dbus-connection-queue conn))
+                 (limit (dbus-connection-queue-limit conn))
+                 (byte-limit (dbus-connection-queue-byte-limit conn))
+                 (count (length queue))
+                 (bytes (loop for queued in queue
+                              when (dbus-message-p queued)
+                                sum (dbus-message-size queued))))
+            (cond
+              ((and (not (eq item :closed))
+                    (or (and limit (>= count limit))
+                        (and byte-limit
+                             (dbus-message-p item)
+                             (> (+ bytes (dbus-message-size item))
+                                byte-limit))))
+               (unless (dbus-connection-queue-overflow conn)
+                 (setf (dbus-connection-queue-overflow conn) t
+                       log (list count bytes)))
+               nil)
+              (t
+               (setf (dbus-connection-queue-overflow conn) nil
+                     (dbus-connection-queue conn)
+                     (nconc queue (list item)))
+               t))))
+      (when log
+        (format t "~&; Rhizome: dbus: incoming queue full at ~D messages ~
+of ~D bytes; dropping new messages~%" (first log) (second log))))))
 
 (defun dbus-reader-loop (conn)
   "The reader thread. For each message read:
 - complete the pending call a reply or error answers;
 - drop an :UNPARSEABLE message;
-- enqueue anything else, in arrival order, for the main-loop drain.
+- enqueue anything else, in arrival order, for the main-loop drain,
+  up to the connection's queue limits (see DBUS-ENQUEUE).
+Messages longer than DBUS-CONNECTION-MAX-MESSAGE-BYTES, or
+*DBUS-MAX-MESSAGE-BYTES* when that is NIL, are read past and dropped.
+A method call among them that expects a reply gets an
+org.freedesktop.DBus.Error.LimitsExceeded error reply when
+DBUS-READ-MESSAGE returns its header; a big-endian call is dropped
+with no reply.
 DBUS-READ-MESSAGE returns NIL at end of file, on a read error, and on
 a header it cannot frame. On a NIL read, before returning:
 - mark the connection down;
@@ -753,14 +857,28 @@ The descriptor stays open; DBUS-DISCONNECT closes it."
   (let ((fd (dbus-connection-fd conn)))
     (unwind-protect
          (loop
-           (let ((msg (dbus-read-message fd)))
+           (multiple-value-bind (msg refused)
+               (dbus-read-message
+                 fd (or (dbus-connection-max-message-bytes conn)
+                        *dbus-max-message-bytes*))
              (when (null msg)
                (setf (dbus-connection-running conn) nil)
                (dbus-enqueue conn :closed)
                (bt:condition-notify (dbus-connection-queue-cond conn))
                (return))
              (cond
-               ((eq msg :unparseable))
+               ((eq msg :unparseable)
+                (when refused
+                  (handler-case
+                      (dbus-error-reply
+                        conn refused
+                        "org.freedesktop.DBus.Error.LimitsExceeded"
+                        (format nil "message longer than ~D bytes"
+                                (or (dbus-connection-max-message-bytes conn)
+                                    *dbus-max-message-bytes*)))
+                    (error (e)
+                      (format t "~&; Rhizome: dbus: LimitsExceeded reply ~
+failed: ~A~%" e)))))
                ((and (member (dbus-message-type msg)
                              (list +dbus-msg-return+ +dbus-msg-error+))
                      (message-field msg 5))

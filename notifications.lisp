@@ -48,6 +48,24 @@ or NIL when the server is off.")
   "Socket path of the bus the server and the dismiss signal use; NIL
 for the session bus (DBUS-BUS-PATH).")
 
+(defparameter *notification-max-message-bytes* (* 4 1024 1024)
+  "Longest message, in bytes, the server's connection parses. A longer
+Notify that expects a reply gets an
+org.freedesktop.DBus.Error.LimitsExceeded reply; a big-endian one is
+dropped with no reply. The limit admits a large image-data hint, which
+decodes to an octet vector of its own size.")
+
+(defparameter *notification-max-queued-messages* 64
+  "Incoming messages the server's connection queues between drains at
+most; past it, new ones are dropped (see DBUS-ENQUEUE).
+*NOTIFICATION-MAX-QUEUED-BYTES* bounds their memory.")
+
+(defparameter *notification-max-queued-bytes* (* 8 1024 1024)
+  "Wire bytes the messages queued on the server's connection total at
+most; a message past it is dropped (see DBUS-ENQUEUE). Byte data inside
+variants (av) decodes to about 16 times its wire size, the worst case,
+so 8 MiB bounds the decoded queue near 128 MiB.")
+
 (defparameter *notifications* nil
   "Open notifications, newest first. Each is a plist (:ID :APP
 :SUMMARY :BODY :LEVEL :EXPIRES :VERSION); :LEVEL is :low, :normal, or
@@ -515,7 +533,11 @@ behind one."
   (unless (config-getf '(:notifications) :enabled :default t)
     (format t "~&; Rhizome: notifications: disabled in config~%")
     (return-from notifications-start nil))
-  (let ((conn (dbus-connect :path path)))
+  (let ((conn (dbus-connect
+                :path path
+                :max-message-bytes *notification-max-message-bytes*
+                :queue-limit *notification-max-queued-messages*
+                :queue-byte-limit *notification-max-queued-bytes*)))
     (unless conn
       (format t "~&; Rhizome: notifications: no session bus; ~
 notification server off~%")
