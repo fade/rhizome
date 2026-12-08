@@ -364,6 +364,14 @@ stubbed river requests. Run with:
   component and changes with file contents. The build file is written
   mode 0600, and forget-bar-build removes it. pgrep, kill, pkill, and
   process launch are stubbed.
+- `bar-handover-gap.lisp` - a bar whose last layer surface river
+  closes, as it does between one window manager stopping and the next
+  one starting, keeps running and re-opens its surfaces after 1 s, then
+  after a delay that doubles to a cap of 8 s. A configured surface ends
+  the retry, and with no surface configured 120 s into the retry, the
+  bar stops. One output closing while another remains drops only that
+  output's bar.
+  Wayland and the bar's clock are stubbed.
 - `network-menu.lisp` - the network configurator (a MODULE: the
   suite loads rhizome-net from the repo's modules/ directory the
   way a user loads it): nmcli terse-line
