@@ -586,3 +586,9 @@ stubbed river requests. Run with:
   with a left click runs on the window the menu was opened for, and
   closing the menu still clears that window; the menu's Restore entry
   restores a minimized window on both paths.
+- `config-merge.lisp` - config merging: two config plists merge key by
+  key at any depth, keyword values included, so a group named in an
+  override keeps the keys the override leaves out; bar module lists,
+  `:new-window` preference lists, and window rules replace wholesale,
+  an icons module or a function symbol included; `configure` of
+  `:pointer` keeps `:warp-on-switch`.
