@@ -1597,7 +1597,7 @@ surface's next commit."
 ;;; delay until one is configured, and stops when none is by the
 ;;; deadline. It also re-opens at once when the window manager's IPC
 ;;; socket accepts again after refusing: the next window manager binds
-;;; the layer shell before it opens that socket.
+;;; river_layer_shell_v1 before it opens that socket.
 
 (defparameter *bar-surface-retry-deadline* 120
   "Seconds the bar keeps re-opening its surfaces, counted from the first
@@ -1666,12 +1666,14 @@ refuses the connection."
             (cffi:foreign-funcall "close" :int fd :int))))))
 
 (defun bar-wm-back-p (now)
-  "Probe the window manager's IPC socket at most once per
-*bar-wm-probe-interval*. True when it accepts after an earlier probe in
-the same surface retry found it refusing, which means the next window
-manager is up; that clears *bar-wm-seen-down*. A socket that accepts
-throughout the retry never returns true, so a surface closed for
-another reason keeps the backoff."
+  "Probe the window manager's IPC socket, at most once per
+*bar-wm-probe-interval*, and return true when the next window manager
+is up. Returns NIL when no probe is due. A refusing probe sets
+*bar-wm-seen-down*; the function then returns NIL. Returns true, and
+clears *bar-wm-seen-down*, when the socket accepts after an earlier
+probe in the same surface retry found it refusing. While the socket
+accepts throughout the retry the function never returns true, so a
+surface closed for another reason keeps the backoff."
   (when (>= now *bar-wm-probe-at*)
     (setf *bar-wm-probe-at* (+ now *bar-wm-probe-interval*))
     (cond ((not (bar-wm-socket-accepting-p))
@@ -1716,9 +1718,10 @@ once the retry delay has passed, or when the next window manager is up
                  (bar-wm-back-p now))))))
 
 (defun bar-loop-wait (interval)
-  "Seconds the tick loop sleeps: INTERVAL, or while a surface retry is
-under way, no more than *bar-wm-probe-interval* or the time to the next
-re-open, whichever is least."
+  "Return the seconds the tick loop sleeps. With no surface retry under
+way, INTERVAL. During a retry, the least of INTERVAL,
+*bar-wm-probe-interval*, and the time to the next re-open; a time to
+re-open that is not positive is left out of the comparison."
   (if *bar-surfaceless-since*
       (let ((to-retry (- *bar-surface-retry-at* (funcall *bar-clock*))))
         (min interval
@@ -1727,9 +1730,12 @@ re-open, whichever is least."
       interval))
 
 (defun bar-startup-settled-p (state)
-  "True when the startup wait for a configured surface can end: a
-surface is mapped, STATE has no outputs, the bar is stopping, or a
-surface retry is under way and the tick loop must run it."
+  "True when the startup wait for a configured surface can end, which is
+when any one of these holds:
+  a surface is mapped;
+  STATE has no outputs;
+  the bar is stopping;
+  a surface retry is under way, and only the tick loop runs it."
   (or (bar-any-mapped-p)
       (null (gethash :outputs state))
       (not *bar-running*)
