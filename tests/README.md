@@ -302,3 +302,9 @@ stubbed river requests. Run with:
   change, teardown when the window tiles, goes fullscreen or closes,
   a press on the strip starting a move, and a float with a strip kept
   below the bar.
+- `window-menu-action.lisp` - a window-menu entry chosen with Enter or
+  with a left click runs on the window the menu was opened for, and
+  closing the menu still clears that window; the menu's Restore entry
+  restores a minimized window on both paths, and each Move to workspace
+  entry moves the window to the workspace it names. No action runs for a
+  window that closed while its menu was open.
