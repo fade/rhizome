@@ -222,6 +222,74 @@ missing refusal fails here without reaching any bus."
     (funcall ok "the refusal makes no connection attempt"
              (reverse calls) nil)))
 
+(defun dbus-queue-limit-checks (ok)
+  "Check through OK that a connection's incoming queue stops at its
+limit: past it, new messages are dropped with one log line, and
+:CLOSED is still queued."
+  (let ((result
+          (handler-case
+              (let* ((conn (make-dbus-connection
+                             :queue-lock (bt:make-lock "test-dbus-queue")
+                             :queue-limit 3))
+                     (log (with-output-to-string (*standard-output*)
+                            (loop for item from 1 to 6
+                                  do (dbus-enqueue conn item))
+                            (dbus-enqueue conn :closed))))
+                (list (copy-list (dbus-connection-queue conn))
+                      (count #\Newline log)))
+            (error (e) (list :error (princ-to-string e))))))
+    (funcall ok "a full incoming queue keeps the oldest and still queues :closed"
+             (first result) '(1 2 3 :closed))
+    (funcall ok "a full incoming queue logs one line across its drops"
+             (second result) 1)))
+
+(defun dbus-queue-byte-limit-checks (ok)
+  "Check through OK that a queue holding near its byte limit refuses
+the next large message and still queues :CLOSED."
+  (funcall ok "a queue near its byte limit refuses a large message and still queues :closed"
+           (handler-case
+               (let ((conn (make-dbus-connection
+                             :queue-lock (bt:make-lock "test-dbus-queue")
+                             :queue-limit 64
+                             :queue-byte-limit (* 8 1024 1024))))
+                 (with-output-to-string (*standard-output*)
+                   (dbus-enqueue conn (make-dbus-message
+                                        :serial 1
+                                        :size (- (* 8 1024 1024) 1024)))
+                   (dbus-enqueue conn (make-dbus-message
+                                        :serial 2 :size (* 1024 1024)))
+                   (dbus-enqueue conn :closed))
+                 (mapcar (lambda (item)
+                           (if (dbus-message-p item)
+                               (dbus-message-serial item)
+                               item))
+                         (dbus-connection-queue conn)))
+             (error (e) (list :error (princ-to-string e))))
+           '(1 :closed)))
+
+(defun dbus-byte-array-checks (ok)
+  "Check through OK that ay decodes to an (unsigned-byte 8) vector and
+that such a vector marshals back as ay."
+  (funcall ok "ay decodes to an octet vector"
+           (handler-case
+               (let ((buf (make-dbus-buffer)))
+                 (dbus-marshal buf '(:array (:byte)) (list 1 2 255))
+                 (let ((value (dbus-unmarshal buf '(:array (:byte)) 0)))
+                   (list (typep value '(vector (unsigned-byte 8)))
+                         (coerce value 'list))))
+             (error (e) (list :error (princ-to-string e))))
+           '(t (1 2 255)))
+  (funcall ok "an octet vector marshals as ay"
+           (handler-case
+               (let ((buf (make-dbus-buffer))
+                     (type '(:struct (:int32) (:array (:byte)))))
+                 (dbus-marshal buf type
+                               (list 7 (coerce '(9 8 7)
+                                               '(vector (unsigned-byte 8)))))
+                 (coerce (second (dbus-unmarshal buf type 0)) 'list))
+             (error (e) (list :error (princ-to-string e))))
+           '(9 8 7)))
+
 (let ((pass 0) (fail 0))
   (flet ((ok (name actual expected)
            (if (equal actual expected)
@@ -347,6 +415,11 @@ missing refusal fails here without reaching any bus."
                        (hint "sender-pid") pid)
                    (ok (format nil "~A: expire timeout" label)
                        (eighth body) expire)))))
+
+    ;; --- the incoming queue limit (no connection) ---
+    (dbus-queue-limit-checks #'ok)
+    (dbus-queue-byte-limit-checks #'ok)
+    (dbus-byte-array-checks #'ok)
 
     ;; --- the live broker, on a private daemon only ---
     (dbus-refusal-control #'ok)

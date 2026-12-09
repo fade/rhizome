@@ -80,10 +80,9 @@ entries arrive as (KEY VARIANT) and each VARIANT is (SIG . DATUM)."
 (defun pixmap->rgba (bytes)
   "Convert an SNI IconPixmap byte sequence to the RGBA vector the
 bar draws with. Pixmaps are ARGB32 in network byte order (A R G B
-per pixel); the draw loop reads R G B A. The dbus layer decodes
-arrays to LISTS — aref on that list is the 2026-11-08 bar crash —
-so this also coerces to a (unsigned-byte 8) vector. A short tail
-stays zero (transparent)."
+per pixel); the draw loop reads R G B A. BYTES is any sequence of
+octets: the dbus layer decodes ay to an (unsigned-byte 8) vector, and
+a list is coerced. A short tail stays zero (transparent)."
   (let* ((src (coerce bytes '(vector (unsigned-byte 8))))
          (n (length src))
          (vec (make-array n :element-type '(unsigned-byte 8)

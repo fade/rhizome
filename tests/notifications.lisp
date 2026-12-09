@@ -157,6 +157,15 @@ as DBUS-CONNECT leaves one after Hello."
          (cffi:with-foreign-pointer (buf 1)
            (zerop (%sock-read fd buf 1))))))
 
+(defun test-readable-p (fd &optional (seconds 2))
+  "T when FD has input, or end of file, within SECONDS."
+  (cffi:with-foreign-object (pfd :char 8)
+    (setf (cffi:mem-ref pfd :int 0) fd
+          (cffi:mem-ref pfd :short 4) 1   ; POLLIN
+          (cffi:mem-ref pfd :short 6) 0)
+    (plusp (cffi:foreign-funcall "poll" :pointer pfd :unsigned-long 1
+                                 :int (round (* seconds 1000)) :int))))
+
 (defun test-ids-and-markup ()
   (test-reset)
   (ok "the first notification gets id 1"
@@ -275,6 +284,90 @@ line two" 1000 0)
                (list +notify-iface+ "NotificationClosed" '(1 2))))
       (setf *notify-conn* nil
             (symbol-function 'dbus-emit-signal) real-emit))))
+
+(defun test-arrival-limits ()
+  "An oversized app name is stored cut to *NOTIFICATION-MAX-APP-LENGTH*
+characters and an oversized summary and body to the display limits
+when they arrive, and a notification past the open cap closes the
+oldest."
+  (test-reset)
+  (let ((emitted nil)
+        (real-emit (symbol-function 'dbus-emit-signal)))
+    (setf (symbol-function 'dbus-emit-signal)
+          (lambda (conn path iface member &key signature values)
+            (declare (ignore conn path iface signature))
+            (push (list member values) emitted)))
+    (setf *notify-conn* :fake)
+    (unwind-protect
+         (let ((*notification-max-app-length* 16)
+               (*notification-max-open* 4))
+           (notification-notify (make-string 5000 :initial-element #\a) 0
+                                (make-string 100000 :initial-element #\s)
+                                (format nil "~{~A~^~%~}"
+                                        (loop repeat 50
+                                              collect (make-string
+                                                        1000
+                                                        :initial-element #\b)))
+                                0 0)
+           (let ((stored (notification-find 1)))
+             (ok "an oversized app name is stored cut"
+                 (length (getf stored :app)) 16)
+             (ok "an oversized summary is stored cut"
+                 (length (getf stored :summary))
+                 *notification-max-line-length*)
+             (ok "an oversized body is stored as its first lines, each cut"
+                 (mapcar #'length (uiop:split-string (getf stored :body)
+                                                     :separator '(#\Newline)))
+                 (make-list *notification-max-lines*
+                            :initial-element *notification-max-line-length*)))
+           (notification-notify "a" 1 "s"
+                                (make-string 1000000
+                                             :initial-element #\Newline)
+                                0 0)
+           (ok "a body of newlines only is stored empty"
+               (getf (notification-find 1) :body) "")
+           (test-reset)
+           (setf emitted nil)
+           (loop repeat 5 do (notification-notify "a" 0 "s" "" 0 0))
+           (ok "opening one past the cap keeps the cap"
+               (length *notifications*) 4)
+           (ok "opening one past the cap closes the oldest as expired"
+               emitted
+               (list (list "NotificationClosed"
+                           (list 1 +notification-expired+))))
+           (ok "the newest notification stays open"
+               (and (notification-find 5) t) t))
+      (setf *notify-conn* nil
+            (symbol-function 'dbus-emit-signal) real-emit)
+      (test-reset))))
+
+(defun test-replace-after-close ()
+  "A notification that replaces one closed or dismissed since the last
+tick is shown."
+  (flet ((summaries-shown ()
+           (mapcar (lambda (line) (getf (test-show-request line) :summary))
+                   (test-wm-lines))))
+    (test-reset)
+    (notification-notify "app" 0 "First" "" 0 0)
+    (notifications-tick 0)
+    (notification-close 1 +notification-closed-by-call+)
+    (notification-notify "app" 1 "Second" "" 0 0)
+    (notifications-tick 0)
+    (ok "close then replace in one tick shows the replacement"
+        (summaries-shown) '("First" "Second"))
+    (test-reset)
+    (notification-notify "app" 0 "First" "" 0 0)
+    (notifications-tick 0)
+    (notification-signal
+      (make-dbus-message :type +dbus-msg-signal+
+                         :fields `((2 . ,+notify-private-iface+)
+                                   (3 . "Dismiss"))
+                         :body '(1)))
+    (notification-notify "app" 1 "Second" "" 0 0)
+    (notifications-tick 0)
+    (ok "dismiss then replace in one tick shows the replacement"
+        (summaries-shown) '("First" "Second"))
+    (test-reset)))
 
 (defun test-capabilities ()
   (ok "GetCapabilities lists body"
@@ -546,7 +639,54 @@ recording instead of sending."
                                 (equal (car (last (test-wm-lines)))
                                        "notification-hide 3")))
                             t)
-                       t)))
+                       t)
+                   (flet ((notify-image (summary side)
+                            ;; Notify with a SIDE x SIDE RGBA image-data
+                            ;; hint; return the reply
+                            (dbus-call client +notify-name+ +notify-path+
+                                       +notify-iface+ "Notify"
+                                       :signature "susssasa{sv}i"
+                                       :values (list "test-app" 0 "" summary ""
+                                                     nil
+                                                     (list
+                                                       (list "image-data"
+                                                             (cons "(iiibiiay)"
+                                                                   (list side side
+                                                                         (* 4 side)
+                                                                         t 8 4
+                                                                         (make-list
+                                                                           (* 4 side side)
+                                                                           :initial-element 0)))))
+                                                     0)
+                                       :timeout 5)))
+                     ;; 1100x1100 RGBA is past the 4 MiB message limit
+                     (ok "a Notify past the message limit gets LimitsExceeded"
+                         (test-call-error (notify-image "Huge" 1100))
+                         "org.freedesktop.DBus.Error.LimitsExceeded")
+                     (ok "the server connection queues at most 64 messages of 8 MiB in all"
+                         (and *notify-conn*
+                              (list (dbus-connection-queue-limit *notify-conn*)
+                                    (dbus-connection-queue-byte-limit
+                                      *notify-conn*)))
+                         (list 64 (* 8 1024 1024)))
+                     (ok "the server connection survives an oversized Notify"
+                         (and *notify-conn*
+                              (dbus-connection-running *notify-conn*)
+                              t)
+                         t)
+                     ;; an avatar or album art: 256x256 RGBA, 262144 bytes
+                     (let ((reply (notify-image "Avatar" 256)))
+                       (ok "a Notify with a 256x256 image-data hint gets the next id"
+                           (and reply (dbus-message-body reply))
+                           '(4)))
+                     (ok "a Notify with a 256x256 image-data hint is shown"
+                         (and (test-await
+                                (lambda ()
+                                  (find-if (lambda (line)
+                                             (search "Avatar" line))
+                                           (test-wm-lines))))
+                              t)
+                         t))))
             (setf running nil)
             (when drainer (bt:join-thread drainer))
             (notifications-stop)
@@ -611,6 +751,15 @@ after them is answered."
                    (mapcar #'dbus-message-serial queued) '(7))
                (ok "the reader thread keeps reading after them"
                    (bt:thread-alive-p (dbus-connection-thread conn)) t))
+             (let ((refusal (and (test-readable-p theirs)
+                                 (dbus-read-message theirs))))
+               (ok "the oversized call gets a LimitsExceeded error reply"
+                   (and refusal
+                        (list (dbus-message-type refusal)
+                              (message-field refusal 5)
+                              (message-field refusal 4)))
+                   (list +dbus-msg-error+ 3
+                         "org.freedesktop.DBus.Error.LimitsExceeded")))
              (setf *notify-conn* conn)
              (notifications-drain)
              (setf *notify-conn* nil)
@@ -1162,6 +1311,8 @@ window's, with a border that widens as the level rises."
   (test-id-range)
   (test-timeouts)
   (test-expiry-and-lines)
+  (test-arrival-limits)
+  (test-replace-after-close)
   (test-capabilities)
   (test-dispatch)
   (test-wire-framing)
