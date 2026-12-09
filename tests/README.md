@@ -631,6 +631,27 @@ stubbed river requests. Run with:
   window. Switching to its new workspace shows it in a frame there with
   the seat's focus. No action runs for a
   window that closed while its menu was open.
+- `restore-minimized.lisp` - bringing minimized windows back:
+  - the minimized stack lists windows newest first, whether minimized
+    by `minimize-window` or by a client's request, and minimizing a
+    minimized window keeps its place;
+  - a closed window and a hidden scratchpad are not on it, and a
+    handover keeps its order, with later minimizes on top;
+  - `<escape> z` restores the top of the stack and walks down it, and
+    with nothing minimized shows "no minimized windows";
+  - a restored window is in a frame, focused, with its workspace
+    shown on its output, for a workspace not shown, for another
+    output, and when its frame has gone;
+  - `<escape> Z` opens a menu of the stack, newest first, as
+    "title - app-id (workspace N, output)"; Enter (after C-n or the
+    arrows) or a click restores the chosen window, and C-g and Escape
+    close it; with nothing minimized it opens no menu and shows the
+    message;
+  - `list-minimized` replies `id<TAB>app-id<TAB>title<TAB>workspace`
+    lines, newest first, and `restore-window` restores the window with
+    the id given, or the newest, with an error string when there is
+    none;
+  - `z` and `Z` are bound in the prefix map.
 - `config-merge.lisp` - config merging: two config plists merge key by
   key at any depth, keyword values included, so a group named in an
   override keeps the keys the override leaves out; bar module lists,

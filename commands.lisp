@@ -216,6 +216,50 @@ grow-frame does."
   (goto-last-dialog)
   nil)
 
+(defun minimized-window-line (win)
+  "WIN's line in the list-minimized reply:
+ID<TAB>APP-ID<TAB>TITLE<TAB>WORKSPACE. ID is the window number and
+WORKSPACE the display number of WIN's workspace, each - when WIN has
+none; an unknown app-id or title is empty. A tab or newline in the
+app-id or title is written as a space, so every line keeps four
+fields."
+  (flet ((field (text)
+           (substitute-if #\Space
+                          (lambda (c) (member c '(#\Tab #\Newline #\Return)))
+                          (or text ""))))
+    (format nil "~A~C~A~C~A~C~A"
+            (or (window-number win) "-") #\Tab
+            (field (window-app-id win)) #\Tab
+            (field (window-title win)) #\Tab
+            (let ((ws (window-workspace win)))
+              (if ws (workspace-to-display ws) "-")))))
+
+(define-command :list-minimized (output args)
+  "List the minimized windows, newest first, one per line as
+ID<TAB>APP-ID<TAB>TITLE<TAB>WORKSPACE (see minimized-window-line).
+The reply is empty when nothing is minimized. Usage: list-minimized"
+  (declare (ignore output args))
+  (format nil "~{~A~^~%~}"
+          (mapcar #'minimized-window-line (minimized-windows-newest-first))))
+
+(define-command :restore-window (output args)
+  "Bring back the minimized window with number ID, or the most
+recently minimized window when no ID is given: restore it, show its
+workspace on its output, and focus it. Usage: restore-window [id]"
+  (declare (ignore output))
+  (let* ((stack (minimized-windows-newest-first))
+         (id (and args (command-integer-argument (first args))))
+         (win (if args
+                  (and id (find id stack :key #'window-number))
+                  (first stack))))
+    (cond (win
+           (restore-minimized-window win)
+           (format nil "restored ~A" (or (window-number win) "window")))
+          (args
+           (format nil "no minimized window ~A" (first args)))
+          (t
+           "no minimized windows"))))
+
 (define-command :focus-next (output args)
   "Cycle to the next window in the current frame."
   (declare (ignore args))

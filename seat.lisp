@@ -446,9 +446,12 @@ names, else its object id, else none."
                       ((and *prefix-mode-active* (debug-events-p))
                        (format t "~&; Rhizome [debug]: prefix key code=~D (no keysym)~%"
                                key))
-                      ;; The context menu (Escape/arrows/Enter)
+                      ;; The context menu (Escape/C-g, arrows/C-n/C-p, Enter)
                       ((and *menu-active* keysym)
-                       (menu-handle-key keysym))
+                       (menu-handle-key
+                        keysym
+                        (key-modifiers
+                         (keyboard-key key *keyboard-modifier-mask*))))
                       ;; Interactive prompt next
                       ((and *prompt-active* keysym)
                        (prompt-handle-key keysym))

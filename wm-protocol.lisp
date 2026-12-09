@@ -838,6 +838,8 @@ and the event when it was read."
         *output-workspace* (make-hash-table)
         *window-workspace* (make-hash-table)
         *minimized-windows* (make-hash-table)
+        *minimize-order* (make-hash-table)
+        *minimize-counter* 0
         *pending-autofocus* nil
         *ipc-queue* nil
         *input-manager* nil

@@ -74,7 +74,9 @@ never matches a connector name. NIL when OUTPUT is NIL."
 (defun takeover-window-entry (win)
   "WIN's takeover entry, keyed by its stable identifier. :output is
 the key TAKEOVER-OUTPUT-NAME records WIN's output under.
-:fullscreen is true when WIN is fullscreen."
+:fullscreen is true when WIN is fullscreen. :minimized is NIL, or
+WIN's place on the minimized stack (T when it has none), which
+restore-takeover-placement gives it back."
   (cons (window-identifier win)
         (list :workspace (window-workspace win)
               :output (takeover-output-name (window-output win))
@@ -84,7 +86,8 @@ the key TAKEOVER-OUTPUT-NAME records WIN's output under.
               :float-y (window-float-y win)
               :float-width (window-float-width win)
               :float-height (window-float-height win)
-              :minimized (window-minimized-p win)
+              :minimized (and (window-minimized-p win)
+                              (or (window-minimize-order win) t))
               :number (window-number win))))
 
 (defun write-takeover-state ()
@@ -292,7 +295,8 @@ output, marked pending while WIN is not yet on it."
                        (not (and *output-manager*
                                  (output-names-pending-p))))))
               (when (getf entry :minimized)
-                (setf (window-minimized-p win) t))
+                (setf (window-minimized-p win) t)
+                (restore-minimize-order win (getf entry :minimized)))
               (when (getf entry :float)
                 (unless (window-floating-p win)
                   (float-window win :animate nil))

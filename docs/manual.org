@@ -293,6 +293,8 @@ Move the prefix with =set-prefix-key= (see [[*Changing key bindings][Changing ke
 | C-t p           | Show the previous hidden window in the current frame.             |
 | C-t '           | Prompt for a window number and focus that window.                 |
 | C-t #           | Mark or unmark the focused window.                                |
+| <escape> z      | Restore the last minimized window; again for the one before.      |
+| <escape> Z      | Choose a minimized window from a menu.                            |
 | C-t 1 to C-t 9  | Switch to workspace 1 to 9.                                       |
 | C-t N           | Switch to the next workspace.                                     |
 | C-t P           | Switch to the previous workspace.                                 |
@@ -312,7 +314,8 @@ Move the prefix with =set-prefix-key= (see [[*Changing key bindings][Changing ke
 | C-t q           | Stop the window manager. Press twice within 3 seconds.            |
 
 Uppercase letters in the table are the shifted keys: =C-t S= is
-Control+T followed by Shift+S.
+Control+T followed by Shift+S. =<escape>= stands for the prefix key,
+whatever it is set to.
 
 ** Command mode
 
@@ -629,14 +632,38 @@ MOD+middle click on a window opens a menu at the pointer with these
 entries: Minimize or Restore, Float or Tile, Maximize or Unmaximize,
 Fullscreen or Exit fullscreen, Close, and one Move to workspace entry
 for each other workspace. Hover to highlight an entry and click to
-select it. Up, Down, and Return work too. Escape, or moving the
-pointer off the menu, closes it. An application that asks for its
-window menu gets the same menu.
+select it. Up or C-p, Down or C-n, and Return work too. Escape or C-g,
+or moving the pointer off the menu, closes it. An application that
+asks for its window menu gets the same menu.
 
-A minimized window stays hidden until you restore it from the menu or
-move it to another workspace. When the focused window is minimized,
-the focus moves to another visible window on its workspace, as it
-does when a window closes.
+** Minimized windows
+
+A minimized window stays hidden until you restore it. When the focused
+window is minimized, the focus moves to another visible window on its
+workspace, as it does when a window closes.
+
+The minimized windows form a stack, the most recently minimized on
+top. A window leaves the stack when it is restored or closed.
+
+- =z= in the prefix map (=<escape> z=) restores the window on top of
+  the stack. Press it again to restore the next one down.
+- =Z= in the prefix map (=<escape> Z=) opens a menu of every minimized
+  window, newest first, each shown as =title - app-id (workspace N,
+  output)=. Return or a click restores the highlighted window; C-n,
+  C-p, and the arrows move the highlight; C-g or Escape closes the
+  menu.
+- =rhizome-cmd list-minimized= and =rhizome-cmd restore-window [id]=
+  do the same from a shell (see [[*Commands][Commands]]).
+
+A restored tiled window goes back to its frame, or is placed as a
+new window is when that frame has gone. Its workspace shows on its
+output, and it takes the focus. With nothing minimized, both keys
+show =no minimized windows=. The window menu's Restore entry and a
+move to another workspace also restore a window.
+
+A hidden scratchpad is not on the stack; its own key shows it again.
+The stack keeps its order when another window manager process takes
+over with =rhizome-cmd detach=.
 
 ** Shadows and focus glow
 
@@ -1033,6 +1060,8 @@ The same commands run from the command palette.
 | =pull-next=, =pull-prev=                                          |           | Show the next or previous hidden window in the current frame.                                           |
 | =select-window=                                                   | N         | Focus the window with number N.                                                                         |
 | =pull=                                                            | N         | Pull the window with number N into the current frame.                                                   |
+| =list-minimized=                                                  |           | Reply with the minimized windows, newest first, one per line: number, app-id, title, and workspace, separated by tabs. |
+| =restore-window=                                                  | [N]       | Restore the minimized window with number N, or the most recently minimized one; reply with an error when there is none. |
 | =renumber=                                                        |           | Renumber the workspace's windows from 1.                                                                |
 | =repack-window-numbers=                                           |           | Close the gaps in the workspace's window numbers.                                                       |
 | =mark=                                                            |           | Mark or unmark the focused window.                                                                      |

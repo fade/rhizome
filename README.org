@@ -615,6 +615,8 @@ Default chains (the StumpWM classics, mapped to rhizome features):
 | C-t b   | Toggle the bar         |
 | C-t f   | Float/tile the focused window |
 | C-t d   | Go to the last dialog that opened on a hidden workspace |
+| <escape> z | Restore the most recently minimized window; press again for the one before |
+| <escape> Z | Choose a minimized window from a menu, newest first |
 | C-t s   | Split frame side-by-side |
 | C-t S   | Split frame stacked (top/bottom) |
 | C-t R   | Remove split (merge into sibling) |
@@ -1440,8 +1442,8 @@ tracked in the [[Protocol coverage audit][protocol audit]].
 A desktop-style context menu at the pointer: Minimize/Restore,
 Float/Tile, Maximize, Fullscreen, Close, and Move-to-workspace
 entries. Hover fills the row with a pill; click selects;
-Escape or moving the pointer off the menu dismisses it; arrows +
-Enter work through the menu's keyboard grab. CSD apps asking for
+Escape, C-g, or moving the pointer off the menu dismisses it; the
+arrows or C-n/C-p and Enter work through the menu's keyboard grab. CSD apps asking for
 their window menu (xdg-shell show_window_menu — GTK's menu
 button) get the same menu. Every action routes through the
 sequence-queued command paths, so menu actions are
