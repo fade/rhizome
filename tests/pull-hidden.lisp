@@ -1,6 +1,7 @@
 ;;; Tests for pull-hidden-next: hidden windows cycle in window-number
-;;; order whatever order the workspace lists them in. River-touching
-;;; functions are stubbed.
+;;; order whatever order the workspace lists them in; a pulled
+;;; minimized window comes back restored and shown; a hidden scratchpad
+;;; is never pulled. River-touching functions are stubbed.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -114,7 +115,42 @@
         (ok "unnumbered: previous from fc walks fa, fx, fy, fc"
             (handler-case (walk out -1 4)
               (error (e) (princ-to-string e)))
-            '(:fa :fx :fy :fc))))
+            '(:fa :fx :fy :fc))
+
+        ;; A minimized window behind the shown one: n pulls it back
+        ;; unminimized, at the front of the frame, focused and shown
+        (setf (gethash :ph-out *outputs*) out)
+        (setup out '((:em 5) (:k1 1)) '(:k1 :em) :k1)
+        (let ((em (gethash :em *windows*))
+              (frame (current-frame-for out 1)))
+          (setf (window-minimized-p em) t)
+          (pull-hidden-next out 1 1)
+          (ok "minimized pull: the window comes back unminimized"
+              (window-minimized-p em) nil)
+          (ok "minimized pull: it leaves the minimized stack"
+              (list (window-minimize-order em)
+                    (and (member em (minimized-windows-newest-first)) t))
+              '(nil nil))
+          (ok "minimized pull: it is the front of the frame"
+              (eq (first (frame-windows frame)) em) t)
+          (ok "minimized pull: it has focus" (shown) :em)
+          (ok "minimized pull: the frame shows it"
+              (eq (frame-current-window frame) em) t))
+
+        ;; A hidden scratchpad, minimized and kept off the minimized
+        ;; stack, is never pulled
+        (setup out '((:sp 9) (:k1 1)) '(:k1 :sp) :k1)
+        (let* ((sp (gethash :sp *windows*))
+               (*minimized-stack-exclusions*
+                 (list (lambda (win) (eq win sp)))))
+          (setf (window-minimized-p sp) t)
+          (pull-hidden-next out 1 1)
+          (ok "hidden scratchpad: n finds no hidden window"
+              (first messages) "no hidden windows")
+          (ok "hidden scratchpad: it stays minimized"
+              (window-minimized-p sp) t)
+          (ok "hidden scratchpad: focus stays" (shown) :k1))
+        (remhash :ph-out *outputs*)))
 
     (format t "~&=== ~A passed, ~A failed ===~%" pass fail)
     (uiop:quit (if (zerop fail) 0 1))))
