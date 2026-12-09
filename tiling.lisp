@@ -164,14 +164,20 @@ the output's other workspaces keep theirs."
 all-outputs-sorted order, wrapping (StumpWM's fnext, across outputs).
 Each output's current workspace gives its frames in tree order, empty
 ones included unless (:frames (:cycle-skips-empty t)) is set. An
-output showing fullscreen windows has them as its only stops. Otherwise an output showing a ribbon or a floating workspace,
-or the output expose is open on, has no stop. Returns the frame or
+output showing fullscreen windows stops on them first, then on its
+other frames; landing on one of those takes the fullscreen windows
+out of fullscreen. An output showing a ribbon or a floating
+workspace, or the output expose is open on, stops only on its
+fullscreen windows. Starting on an output with no stop, it goes to
+the first stop after that output. Returns the frame or
 fullscreen window focused, or NIL."
   (cycle-frame output 1))
 
 (defun focus-previous-frame (output)
   "Focus the previous frame: focus-next-frame's stops in reverse,
 starting from OUTPUT and wrapping (StumpWM's fprev, across outputs).
+Entering an output showing fullscreen windows, it stops on them
+first, then on that output's frames in reverse tree order.
 Returns the frame or fullscreen window focused, or NIL."
   (cycle-frame output -1))
 

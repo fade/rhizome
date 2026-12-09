@@ -277,17 +277,21 @@ workspace on its output, and focus it. Usage: restore-window [id]"
 frames in tree order, then those of the outputs after it in screen
 order (top row first, left to right within a row), wrapping. Empty
 frames are included unless (:frames (:cycle-skips-empty t)) is set.
-An output showing fullscreen windows has them as its only stops.
-Otherwise an output showing a ribbon or a floating
-workspace, or the output expose is open on, has no stop."
+An output showing fullscreen windows stops on them first, then on its
+other frames; landing on one of those takes the fullscreen windows
+out of fullscreen. An output showing a ribbon or a floating
+workspace, or the output expose is open on, stops only on its
+fullscreen windows. Starting on an output with no stop, fnext goes to
+the first stop after that output."
   (declare (ignore args))
   (focus-next-frame (or output (current-output)))
   nil)
 
 (define-command :fprev (output args)
   "Focus the previous frame across every output: the stops of fnext
-in reverse, wrapping. Empty frames are included unless
-(:frames (:cycle-skips-empty t)) is set."
+in reverse, wrapping, except that an output showing fullscreen
+windows is entered on them, before its frames. Empty frames are
+included unless (:frames (:cycle-skips-empty t)) is set."
   (declare (ignore args))
   (focus-previous-frame (or output (current-output)))
   nil)

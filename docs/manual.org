@@ -486,11 +486,18 @@ Other frame commands, available from the command palette or
   there. With =(:frames (:cycle-skips-empty t))=, both commands pass
   over empty frames and stop only on frames holding a window.
 
-  An output showing fullscreen windows has them as its only stops, on
-  any type of workspace, and landing on one focuses it. Otherwise an
-  output whose workspace is a scroll ribbon or a floating workspace has
-  no stop, and the output expose is open on has none while it is open.
-  Starting on such an output, =fnext= goes to the first stop after it
+  A fullscreen window, tiled or floating, is a stop on any type of
+  workspace, and landing on it focuses it. An output showing one
+  stops on it first, then on the output's other frames; landing on
+  one of those frames takes the window out of fullscreen, so the
+  frame is visible. =fprev= also enters such an output on the
+  fullscreen window, then walks its frames in reverse. Moving into
+  another frame with the arrow keys in the prefix map also takes the
+  window out of fullscreen.
+  An output whose workspace is a scroll ribbon or a floating workspace,
+  or the output expose is open on, has no stop but its fullscreen
+  windows.
+  Starting on an output with no stop, =fnext= goes to the first stop after it
   and =fprev= to the last stop before it. With focus on a window that
   is not a stop, such as a dialog floating over the frames, =fnext=
   goes to that output's first stop and =fprev= to its last. Neither
