@@ -21,6 +21,9 @@
 ;;;   first stop, fprev on its last;
 ;;; - (:frames (:cycle-skips-empty t)) across outputs;
 ;;; - a floating workspace has no stop;
+;;; - a frame whose only window is minimized shows no window, the
+;;;   arrows into it never focus that window, and fnext and fprev
+;;;   leave it; a minimized window in front of another is not shown;
 ;;; - o in the prefix map runs fnext, under the default prefix key and
 ;;;   after set-prefix-key moves it.
 ;;;
@@ -486,6 +489,61 @@
                (progn (fprev) (focus-name)) :b)
         (check "floating workspace: its window never took focus"
                (member fl focused) nil))
+
+      ;; --- a frame whose only window is minimized: [k1 | em] on the
+      ;; left with em minimized, ko on the right ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (k1 (new-window :k1 left))
+             (em (new-window :em left))
+             (ko (new-window :ko right)))
+        (let ((leaves (two-frames left k1 em)))
+          (one-frame right ko)
+          (setf (window-minimized-p em) t)
+          (check "minimized only: the frame has no current window"
+                 (frame-current-window (second leaves)) nil)
+          (focus-only k1)
+          (setf focused '())
+          (focus-frame-direction left 1 :right)
+          (check "minimized only: Right does not focus the minimized window"
+                 (list (focus-name) (and (member em focused) t))
+                 '(:k1 nil))
+          (configure '(:frames (:cycle-skips-empty nil :focus-empty t)))
+          (focus-only k1)
+          (setf cleared 0)
+          (focus-frame-direction left 1 :right)
+          (check "minimized only, focus-empty: Right enters with focus cleared"
+                 (list (eq (current-frame-for left 1) (second leaves))
+                       (focus-name) (plusp cleared))
+                 '(t nil t))
+          (check "minimized only, focus-empty: o leaves for the next stop"
+                 (progn (fnext) (focus-name)) :ko)
+          (focus-only k1)
+          (focus-frame-direction left 1 :right)
+          (check "minimized only, focus-empty: O leaves for the previous stop"
+                 (progn (fprev) (focus-name)) :k1)
+          (configure '(:frames (:cycle-skips-empty nil :focus-empty nil)))))
+
+      ;; --- a minimized window in front of a shown one: [k1 | em k3]
+      ;; on the left, em minimized at the front of the right frame ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (k1 (new-window :k1 left))
+             (k3 (new-window :k3 left))
+             (em (new-window :em left)))
+        (let ((leaves (two-frames left k1 k3)))
+          (frame-remove-window em)
+          (frame-push-window em (second leaves))
+          (setf (window-minimized-p em) t)
+          (check "minimized in front: the frame shows the window behind it"
+                 (eq (frame-current-window (second leaves)) k3) t)
+          (focus-only k1)
+          (setf focused '())
+          (focus-frame-direction left 1 :right)
+          (check "minimized in front: Right focuses the window behind it"
+                 (list (focus-name) (and (member em focused) t))
+                 '(:k3 nil))))
 
       ;; --- o in the prefix map ---
       (fresh-world)

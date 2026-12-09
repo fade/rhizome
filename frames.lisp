@@ -74,9 +74,12 @@ full-screen frame (the StumpWM default — split from there)."
              (frame-first-child parent)))))
 
 (defun frame-current-window (frame)
-  "The window FRAME shows: its focused window if any, else the first."
-  (or (find-if #'window-focused-p (frame-windows frame))
-      (first (frame-windows frame))))
+  "The window FRAME shows: its focused unminimized window if any, else
+its first unminimized window. NIL when FRAME holds no unminimized
+window, which leaves it empty on screen."
+  (let ((shown (remove-if #'window-minimized-p (frame-windows frame))))
+    (or (find-if #'window-focused-p shown)
+        (first shown))))
 
 (defun frame-push-window (win frame)
   "Put WIN in FRAME, making it the frame's visible window."
@@ -641,12 +644,10 @@ on OUTPUT, or NIL when the tree has fewer leaves."
        (nth index (frame-leaves (frame-tree-for output workspace)))))
 
 (defun frame-focus-window (frame)
-  "The window focusing FRAME gives keyboard focus to: its current
-window unless minimized, else its first unminimized window, else NIL."
-  (let ((current (frame-current-window frame)))
-    (if (and current (not (window-minimized-p current)))
-        current
-        (find-if-not #'window-minimized-p (frame-windows frame)))))
+  "The window focusing FRAME gives keyboard focus to: the window it
+shows (frame-current-window), or NIL when every window in it is
+minimized."
+  (frame-current-window frame))
 
 (defun clear-keyboard-focus ()
   "Unfocus every window and queue a focus clear on every seat."
@@ -797,8 +798,10 @@ changed when no other stop exists."
           (frame-cycle-land stop))))))
 
 (defun focus-frame-direction (output workspace direction)
-  "Move frame focus one step in DIRECTION. If the target frame holds
-windows, the nearest one takes keyboard focus. An empty target takes
+  "Move frame focus one step in DIRECTION. If the target frame shows a
+window (frame-current-window), that window takes keyboard focus; a
+minimized window never does. A target with no window or only minimized
+windows is empty. An empty target takes
 focus only under (:frames (:focus-empty t)), through focus-frame;
 otherwise only the stored current-frame pointer moves."
   (let* ((root (frame-tree-for output workspace))
