@@ -71,12 +71,66 @@ never matches a connector name. NIL when OUTPUT is NIL."
     (or (output-head-name output)
         (output-wl-output-name output))))
 
+(defvar *takeover-window-data* nil
+  "The module definitions for per-window takeover data, as a list of
+(KEY SAVE RESTORE), the most recently defined first. See
+DEFINE-TAKEOVER-WINDOW-DATA.")
+
+(defun define-takeover-window-data (key save restore)
+  "Carry a module's data for each window through a handover, under KEY
+(a keyword). SAVE is called with each window when the takeover state is
+written and returns a value that prints readably, or NIL to record
+nothing. A value that does not print readably is dropped and logged
+(TAKEOVER-WINDOW-MODULE-DATA). RESTORE is called with the successor's
+window and that value, in that order, when the window's placement is
+restored. Defining KEY again replaces its functions. Return KEY."
+  (setf *takeover-window-data*
+        (cons (list key save restore)
+              (remove key *takeover-window-data* :key #'first)))
+  key)
+
+(defun takeover-window-module-data (win)
+  "WIN's module data for its takeover entry: an alist of (KEY . VALUE)
+in the order of *TAKEOVER-WINDOW-DATA*, one pair for each key whose
+SAVE returns a value that prints readably. When SAVE signals an error,
+or its value does not print readably, the error is logged and that key
+records nothing for WIN."
+  (loop for (key save) in *takeover-window-data*
+        for value = (handler-case
+                        (let ((value (funcall save win)))
+                          ;; WRITE-TAKEOVER-STATE prints the whole state
+                          ;; readably: one unreadable value loses the file
+                          (when value
+                            (write-to-string value :readably t))
+                          value)
+                      (error (e)
+                        (format t "~&; Rhizome: takeover data ~S not saved: ~A~%"
+                                key e)
+                        nil))
+        when value
+          collect (cons key value)))
+
+(defun restore-takeover-module-data (win entry)
+  "For each (KEY . VALUE) in takeover ENTRY's :modules alist, call the
+RESTORE function defined for KEY with WIN and VALUE, in that order. A
+key with no definition is ignored, as is an entry without :modules, as
+older files write them. When a RESTORE signals an error, the error is
+logged."
+  (loop for (key . value) in (getf entry :modules)
+        for definition = (assoc key *takeover-window-data*)
+        when definition
+          do (handler-case (funcall (third definition) win value)
+               (error (e)
+                 (format t "~&; Rhizome: takeover data ~S not restored: ~A~%"
+                         key e)))))
+
 (defun takeover-window-entry (win)
   "WIN's takeover entry, keyed by its stable identifier. :output is
 the key TAKEOVER-OUTPUT-NAME records WIN's output under.
 :fullscreen is true when WIN is fullscreen. :minimized is NIL, or
 WIN's place on the minimized stack (T when it has none), which
-restore-takeover-placement gives it back."
+restore-takeover-placement gives it back. :modules is the alist
+TAKEOVER-WINDOW-MODULE-DATA collects."
   (cons (window-identifier win)
         (list :workspace (window-workspace win)
               :output (takeover-output-name (window-output win))
@@ -88,7 +142,8 @@ restore-takeover-placement gives it back."
               :float-height (window-float-height win)
               :minimized (and (window-minimized-p win)
                               (or (window-minimize-order win) t))
-              :number (window-number win))))
+              :number (window-number win)
+              :modules (takeover-window-module-data win))))
 
 (defun write-takeover-state ()
   "Serialize the whole session for the successor WM. Called from
@@ -258,8 +313,9 @@ NIL or WIN's float size is unknown."
 (defun restore-takeover-placement (win)
   "Per-window restore, called from the :identifier handler AFTER
 the remembered placements and config rules (the live session
-arrangement wins over both). Applies workspace, floating
-geometry, minimized state, and fullscreen. The recorded output wins
+arrangement wins over both). Applies the workspace, then module
+data (RESTORE-TAKEOVER-MODULE-DATA). Then sets the minimized state,
+floating geometry, and fullscreen. The recorded output wins
 when it is registered; see RESTORE-TAKEOVER-OUTPUT. A float with a
 saved position keeps it and skips first placement when it lands on
 the output the position belongs to (TAKEOVER-FLOAT-KEEPS-POSITION-P);
@@ -294,6 +350,7 @@ output, marked pending while WIN is not yet on it."
                        ;; again and logs any clamp that still applies
                        (not (and *output-manager*
                                  (output-names-pending-p))))))
+              (restore-takeover-module-data win entry)
               (when (getf entry :minimized)
                 (setf (window-minimized-p win) t)
                 (restore-minimize-order win (getf entry :minimized)))

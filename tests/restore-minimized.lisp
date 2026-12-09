@@ -2,21 +2,29 @@
 ;;; prefix map and over IPC. The minimized stack lists windows newest
 ;;; first, by both the minimize path and a client's minimize request;
 ;;; it leaves out a closed window and a hidden scratchpad, and a
-;;; handover keeps its order. <escape> z restores the top of the stack
-;;; and walks down it; restoring puts the window in a frame, focused,
-;;; with its workspace shown on its output, on a workspace not shown
-;;; and on another output, and adopts it again when its frame has
-;;; gone. <escape> Z opens a menu of the stack, newest first, and
-;;; Enter, C-n, or a click restores the chosen window; C-g and Escape
-;;; close it. With nothing minimized both keys show "no minimized
-;;; windows" and no menu opens. list-minimized and restore-window
-;;; answer over IPC.
+;;; handover keeps its order. A scratchpad keeps its window across a
+;;; handover: hidden, it stays off the stack and its toggle shows the
+;;; same window; visible, its toggle hides it; neither launches a
+;;; program. An entry from an older takeover file, without module
+;;; data, still restores. A module value that does not print readably
+;;; is dropped, and the rest of the takeover file loads. When the
+;;; successor's toggle has already linked the scratchpad to a new
+;;; window, the old window stays on the stack. <escape> z restores the
+;;; top of the stack and walks down it; restoring puts the window in a
+;;; frame, focused, with its workspace shown on its output, on a
+;;; workspace not shown and on another output, and adopts it again
+;;; when its frame has gone. <escape> Z opens a menu of the stack,
+;;; newest first, and Enter, C-n, or a click restores the chosen
+;;; window; C-g and Escape close it. With nothing minimized both keys
+;;; show "no minimized windows" and no menu opens. list-minimized and
+;;; restore-window answer over IPC.
 ;;;
 ;;; Stubbed: the Wayland surface, layer-surface, pointer, and commit
 ;;; requests, the menu redraw (no shm buffer is made), the focus
 ;;; reassertion, and the river requests of the manage and render
-;;; passes. message records its text. The compositor, wl_shm, and
-;;; layer shell globals hold placeholder values.
+;;; passes. message records its text, and launch-user-program its
+;;; command. The compositor, wl_shm, and layer shell globals hold
+;;; placeholder values.
 (ql:quickload :rhizome)
 
 (in-package #:rhizome)
@@ -40,6 +48,16 @@
 
 (defvar *rm-messages* nil
   "Text passed to message, most recent first.")
+
+(defvar *rm-launches* nil
+  "Commands passed to launch-user-program, most recent first.")
+
+;; Program launches: record, never run
+(setf (symbol-function 'launch-user-program)
+      (lambda (command &rest keys)
+        (declare (ignore keys))
+        (push command *rm-launches*)
+        nil))
 
 (setf *compositor* :fake-compositor
       *shm* :fake-shm
@@ -116,7 +134,8 @@
         *last-registered-window* nil
         *selected-output* nil
         *rm-menu-layer-proxy* nil
-        *rm-messages* nil)
+        *rm-messages* nil
+        *rm-launches* nil)
   (clrhash *scratchpads*))
 
 (defun add-output (proxy x &optional (wl-name 40))
@@ -306,6 +325,167 @@ in a frame. Return the windows."
               (minimize-window late)
               (ok "handover: a later minimize goes on top"
                   (check (first (stack-proxies))) :rm-ho-late))))))
+
+    ;; --- A scratchpad survives a handover ---
+
+    (labels ((sp-predecessor (visible)
+               ;; Other, then the scratchpad, which its toggle shows
+               ;; and, unless VISIBLE, hides again. Return the
+               ;; scratchpad's window
+               (fresh-wm)
+               (let* ((out (add-output :rm-sph-out 0 41))
+                      (seat (add-seat))
+                      (wins (framed-on out 1 '(:rm-sph-other "Other" "other")
+                                       '(:rm-sph-term "fade" "rhizome-scratchpad"))))
+                 (destructuring-bind (other term) wins
+                   (setf (window-identifier other) "sph-other-id"
+                         (window-identifier term) "sph-term-id")
+                   (focus-window other seat)
+                   (setf (gethash "term" *scratchpads*)
+                         (list :window term :command "foot" :visible nil))
+                   (let ((*standard-output* (make-broadcast-stream)))
+                     (check (toggle-scratchpad "term"))
+                     (unless visible
+                       (check (toggle-scratchpad "term"))))
+                   term)))
+             (sp-successor (out)
+               ;; The successor's windows, the scratchpad first, as
+               ;; river registers them again on OUT
+               (let ((term (add-window :rm-sph-new-term out 1
+                                       :title "fade"
+                                       :app-id "rhizome-scratchpad"))
+                     (other (add-window :rm-sph-new-other out 1
+                                        :title "Other" :app-id "other")))
+                 (setf (window-identifier term) "sph-term-id"
+                       (window-identifier other) "sph-other-id")
+                 (list term other)))
+             (sp-handover (&optional relinked)
+               ;; Write the takeover state, start a successor, and
+               ;; restore it. Return the successor's scratchpad window.
+               ;; With RELINKED, the successor's toggle has already
+               ;; linked "term" to a new window, :rm-sph-relinked
+               (let ((*takeover-state-path*
+                       (merge-pathnames "rhizome-rm-scratchpad-takeover.sexp"
+                                        (uiop:temporary-directory)))
+                     (*standard-output* (make-broadcast-stream)))
+                 (ignore-errors (delete-file *takeover-state-path*))
+                 (check (write-takeover-state))
+                 (fresh-wm)
+                 (check (load-takeover-state))
+                 (let ((out (add-output :rm-sph-out2 0 41)))
+                   (add-seat)
+                   (when relinked
+                     (setf (gethash "term" *scratchpads*)
+                           (list :window (add-window :rm-sph-relinked out 1)
+                                 :command "foot" :visible t)))
+                   (destructuring-bind (term other) (sp-successor out)
+                     (check (restore-takeover-placement term))
+                     (check (restore-takeover-placement other))
+                     (check (apply-takeover-trees))
+                     (check (manage-and-render out))
+                     term)))))
+
+      ;; Hidden, then a handover
+      (sp-predecessor nil)
+      (let ((term (sp-handover)))
+        (ok "handover: a hidden scratchpad stays minimized"
+            (and (window-minimized-p term) t) t)
+        (ok "handover: a hidden scratchpad is not on the stack"
+            (check (stack-proxies)) nil)
+        (ok "handover: list-minimized leaves out a hidden scratchpad"
+            (check (ipc-dispatch-line "list-minimized")) "")
+        (ok "handover: Z with only the scratchpad hidden opens no menu"
+            (check (open-chooser)) nil)
+        (when *menu-active*
+          (menu-close))
+        (setf *rm-messages* nil)
+        (ok "handover: z with only the scratchpad hidden restores nothing"
+            (check (restore-latest-minimized-window)) nil)
+        (ok "handover: z shows the message"
+            (first *rm-messages*) "no minimized windows")
+        (let ((*standard-output* (make-broadcast-stream)))
+          (check (toggle-scratchpad "term")))
+        (ok "handover: the toggle shows the same window"
+            (list (window-minimized-p term)
+                  (eq (getf (scratchpad-find "term") :window) term)
+                  (getf (scratchpad-find "term") :visible))
+            '(nil t t))
+        (ok "handover: the toggle launches nothing"
+            *rm-launches* nil))
+
+      ;; Visible, then a handover
+      (sp-predecessor t)
+      (let ((term (sp-handover)))
+        (ok "handover: a visible scratchpad stays visible"
+            (window-minimized-p term) nil)
+        (let ((*standard-output* (make-broadcast-stream)))
+          (check (toggle-scratchpad "term")))
+        (ok "handover: the toggle hides a visible scratchpad"
+            (list (and (window-minimized-p term) t)
+                  (eq (getf (scratchpad-find "term") :window) term))
+            '(t t))
+        (ok "handover: hiding it launches nothing"
+            *rm-launches* nil))
+
+      ;; An entry from an older takeover file, without module data
+      (let ((entry (takeover-window-entry (sp-predecessor nil))))
+        (remf (cdr entry) :modules)
+        (fresh-wm)
+        (let* ((out (add-output :rm-sph-out3 0 41))
+               (term (first (sp-successor out)))
+               (*takeover-state* (list :windows (list entry)))
+               (log (with-output-to-string (*standard-output*)
+                      (check (restore-takeover-placement term)))))
+          (ok "handover, older file: an entry without module data restores"
+              (list (and (window-minimized-p term) t)
+                    (window-workspace term)
+                    (and (search "failed" log) t))
+              '(t 1 nil))))
+
+      ;; A module whose SAVE returns a value that does not print
+      ;; readably, here a closure, for the other window only
+      (sp-predecessor nil)
+      (let ((*takeover-state-path*
+              (merge-pathnames "rhizome-rm-unreadable-takeover.sexp"
+                               (uiop:temporary-directory)))
+            (*takeover-state* nil))
+        (let ((*standard-output* (make-broadcast-stream)))
+          (ignore-errors (delete-file *takeover-state-path*))
+          (check (define-takeover-window-data :rm-unreadable
+                   (lambda (win)
+                     (and (equal (window-identifier win) "sph-other-id")
+                          (lambda () win)))
+                   (lambda (win value)
+                     (declare (ignore win value))
+                     nil)))
+          (check (write-takeover-state))
+          (check (setf *takeover-window-data*
+                       (remove :rm-unreadable *takeover-window-data*
+                               :key #'first)))
+          (check (load-takeover-state)))
+        (let* ((windows (getf *takeover-state* :windows))
+               (other (cdr (assoc "sph-other-id" windows :test #'equal)))
+               (term (cdr (assoc "sph-term-id" windows :test #'equal))))
+          (ok "handover, unreadable module value: the file loads with every window"
+              (sort (mapcar #'car windows) #'string<)
+              '("sph-other-id" "sph-term-id"))
+          (ok "handover, unreadable module value: only that value is dropped"
+              (list (assoc :rm-unreadable (getf other :modules))
+                    (and (assoc :scratchpad (getf term :modules)) t))
+              '(nil t)))
+        (ignore-errors (delete-file *takeover-state-path*)))
+
+      ;; Relinked: the successor's toggle linked "term" to a new window
+      ;; before the old scratchpad window registered again
+      (sp-predecessor nil)
+      (let ((term (sp-handover t)))
+        (ok "handover, relinked: the toggle keeps its new window"
+            (check (window-proxy (getf (scratchpad-find "term") :window)))
+            :rm-sph-relinked)
+        (ok "handover, relinked: the old window is on the stack for z"
+            (check (stack-proxies)) '(:rm-sph-new-term))
+        (ok "handover, relinked: the old window stays minimized"
+            (and (window-minimized-p term) t) t)))
 
     ;; --- Restore on a workspace not shown ---
 
