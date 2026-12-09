@@ -12,9 +12,14 @@
 ;;;   scrolled out of view is not;
 ;;; - a lone ribbon output whose dormant frame tree is split: fnext and
 ;;;   fprev return NIL and leave keyboard focus where it was;
-;;; - an output showing fullscreen windows: they are its only stops and
-;;;   landing on one focuses it, tiled or floating; a fullscreen window
-;;;   its frame does not show is no stop;
+;;; - an output showing a fullscreen window: fnext and fprev enter the
+;;;   output on it, tiled or floating, then stop on the output's other
+;;;   frames, and landing on one of those takes the window out of
+;;;   fullscreen; a fullscreen window its frame does not show is no
+;;;   stop;
+;;; - a fullscreen window on each output, one behind a minimized front
+;;;   window, and one on a lone output: o, O and the arrows reach the
+;;;   other frames and take the window out of fullscreen;
 ;;; - a fullscreen float is a stop on a ribbon or floating workspace;
 ;;; - expose hides only the output it is open on;
 ;;; - focus on a window that is no stop: fnext lands on the output's
@@ -93,7 +98,8 @@
                    *expose-active* nil
                    *expose-saved* nil
                    *expose-order* nil
-                   *prefix-mode-active* nil)
+                   *prefix-mode-active* nil
+                   *pending-fullscreen-requests* nil)
              (configure '(:frames (:cycle-skips-empty nil)))
              (setf focused '() cleared 0))
            (expose-output-now ()
@@ -307,7 +313,7 @@
         (let ((right-leaves (two-frames right c d)))
           (setf (window-fullscreen-p d) t)
           (focus-only b)
-          (check "fullscreen: the fullscreen window is the output's only stop"
+          (check "fullscreen: fnext enters the output on the fullscreen window"
                  (progn (fnext) (focus-name)) :d)
           (check "fullscreen: landing makes its frame current"
                  (eq (gethash (frame-key right 1) *current-frames*)
@@ -315,14 +321,22 @@
                  t)
           (check "fullscreen: the keyboard output follows"
                  (eq *selected-output* right) t)
-          (check "fullscreen: fnext leaves the fullscreen output"
-                 (progn (fnext) (focus-name)) :a)
-          (check "fullscreen: fprev lands on the fullscreen window"
-                 (progn (fprev) (focus-name)) :d)
           (check "fullscreen: no window behind it took focus"
                  (member c focused) nil)
+          (check "fullscreen: landing on it keeps it fullscreen"
+                 (window-fullscreen-p d) t)
+          (focus-only a)
+          (check "fullscreen: fprev enters the output on the fullscreen window"
+                 (progn (fprev) (focus-name)) :d)
+          (check "fullscreen: fnext then reaches the output's other frame"
+                 (progn (fnext) (focus-name)) :c)
+          (check "fullscreen: landing there takes the window out of fullscreen"
+                 (list (window-fullscreen-p d)
+                       (and (member d *pending-fullscreen-requests*) t))
+                 '(nil t))
           ;; A minimized fullscreen window hides nothing
-          (setf (window-minimized-p d) t)
+          (setf (window-fullscreen-p d) t
+                (window-minimized-p d) t)
           (focus-only b)
           (check "fullscreen: a minimized fullscreen window gives no stop"
                  (progn (fnext) (focus-name)) :c)
@@ -336,9 +350,103 @@
                    (progn (fnext) (focus-name)) :f)
             (check "fullscreen float: the keyboard output follows"
                    (eq *selected-output* right) t)
-            (check "fullscreen float: fnext then leaves the output"
-                   (progn (fnext) (focus-name)) :a)
+            (check "fullscreen float: fnext then reaches the output's first frame"
+                   (progn (fnext) (focus-name)) :c)
+            (check "fullscreen float: landing there takes it out of fullscreen"
+                   (window-fullscreen-p f) nil)
             (remhash (window-proxy f) *windows*))))
+
+      ;; --- a fullscreen window on each output: [em | k4] on the left
+      ;; with em fullscreen, ko fullscreen alone on the right ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (em (new-window :em left)) (k4 (new-window :k4 left))
+             (ko (new-window :ko right)))
+        (let ((leaves (two-frames left em k4)))
+          (one-frame right ko)
+          (flet ((reset ()
+                   (setf (window-fullscreen-p em) t
+                         (window-fullscreen-p ko) t
+                         (gethash (frame-key left 1) *current-frames*)
+                         (first leaves)
+                         *pending-fullscreen-requests* nil)
+                   (focus-only em)))
+            (reset)
+            (check "both fullscreen: o from the fullscreen window reaches the other frame"
+                   (progn (fnext) (focus-name)) :k4)
+            (check "both fullscreen: o there takes the window out of fullscreen"
+                   (window-fullscreen-p em) nil)
+            (check "both fullscreen: the other output stays fullscreen"
+                   (window-fullscreen-p ko) t)
+            (check "both fullscreen: o then moves on to the next output"
+                   (progn (fnext) (focus-name)) :ko)
+            (reset)
+            (check "both fullscreen: O from the fullscreen window reaches the other frame"
+                   (progn (fprev) (focus-name)) :k4)
+            (check "both fullscreen: O there takes the window out of fullscreen"
+                   (window-fullscreen-p em) nil)
+            (reset)
+            (focus-only ko)
+            (check "both fullscreen: o from the other output enters on the fullscreen window, then the frame"
+                   (loop repeat 2 do (fnext) collect (focus-name))
+                   '(:em :k4))
+            (reset)
+            (focus-frame-direction left 1 :right)
+            (check "both fullscreen: Right from the fullscreen window focuses the other frame"
+                   (list (focus-name)
+                         (eq (current-frame-for left 1) (second leaves)))
+                   '(:k4 t))
+            (check "both fullscreen: Right takes the window out of fullscreen"
+                   (list (window-fullscreen-p em) (window-fullscreen-p ko))
+                   '(nil t))
+            (reset)
+            (setf (gethash (frame-key left 1) *current-frames*)
+                  (second leaves))
+            (focus-only k4)
+            (focus-frame-direction left 1 :left)
+            (check "both fullscreen: Left into the fullscreen window's frame keeps it fullscreen"
+                   (list (focus-name) (window-fullscreen-p em))
+                   '(:em t)))))
+
+      ;; --- a fullscreen window behind a minimized front window: the
+      ;; left frame holds mw (minimized) in front of em (fullscreen),
+      ;; k4 is in the right frame; ko on the other output ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (em (new-window :em left)) (k4 (new-window :k4 left))
+             (mw (new-window :mw left))
+             (ko (new-window :ko right)))
+        (let ((leaves (two-frames left em k4)))
+          (one-frame right ko)
+          (frame-remove-window mw)
+          (frame-push-window mw (first leaves))
+          (setf (window-minimized-p mw) t
+                (window-fullscreen-p em) t)
+          (focus-only em)
+          (check "behind a minimized window: setup, the frame shows em"
+                 (eq (frame-current-window (first leaves)) em) t)
+          (check "behind a minimized window: o reaches the other frame"
+                 (progn (fnext) (focus-name)) :k4)
+          (check "behind a minimized window: fullscreen is cleared"
+                 (window-fullscreen-p em) nil)
+          (check "behind a minimized window: the minimized window never took focus"
+                 (member mw focused) nil)))
+
+      ;; --- one output, [a | b] with a fullscreen ---
+      (fresh-world)
+      (let* ((only (new-output :only 0))
+             (a (new-window :a only)) (b (new-window :b only)))
+        (two-frames only a b)
+        (setf (window-fullscreen-p a) t)
+        (focus-only a)
+        (check "one output fullscreen: o reaches the other frame"
+               (progn (fnext) (focus-name)) :b)
+        (check "one output fullscreen: fullscreen is cleared"
+               (window-fullscreen-p a) nil)
+        (check "one output fullscreen: o then cycles back"
+               (progn (fnext) (focus-name)) :a))
 
       ;; --- a fullscreen window its frame does not show: the right
       ;; output's first frame holds n, then w (flagged fullscreen),
