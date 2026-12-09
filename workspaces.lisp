@@ -103,6 +103,12 @@ positive integer."
     (setf (gethash win *minimize-order*) order
           *minimize-counter* (max *minimize-counter* order))))
 
+(defun minimized-stack-excluded-p (win)
+  "True when a predicate in *minimized-stack-exclusions* returns true
+for WIN."
+  (some (lambda (excluded-p) (funcall excluded-p win))
+        *minimized-stack-exclusions*))
+
 (defun minimized-windows-newest-first ()
   "The minimized stack: every registered, minimized window that no
 predicate in *minimized-stack-exclusions* excludes, the most recently
@@ -111,8 +117,7 @@ last."
   (let ((wins (remove-if-not
                (lambda (win)
                  (and (window-minimized-p win)
-                      (notany (lambda (excluded-p) (funcall excluded-p win))
-                              *minimized-stack-exclusions*)))
+                      (not (minimized-stack-excluded-p win))))
                (all-windows))))
     (stable-sort wins #'>
                  :key (lambda (win) (gethash win *minimize-order* 0)))))

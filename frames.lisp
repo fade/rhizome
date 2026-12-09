@@ -856,14 +856,17 @@ With a single window this is a no-op."
 
 (defun pull-window-into-current-frame (win output workspace)
   "Pull WIN into the current frame, making it the visible window
-(StumpWM's pull). Floats stay put."
+(StumpWM's pull), and focus it. A minimized WIN is restored with
+restore-minimized-window. Floats stay put."
   (cond ((null win) (message "no window"))
         ((window-floating-p win) (message "floats are not pulled into frames"))
         (t
          (frame-remove-window win)
          (frame-push-window win (current-frame-for output workspace))
-         (dolist (seat (all-seats))
-           (focus-window win seat))
+         (if (window-minimized-p win)
+             (restore-minimized-window win)
+             (dolist (seat (all-seats))
+               (focus-window win seat)))
          (request-manage-dirty))))
 
 (defun pull-window-by-number (n &optional (output (current-output))
@@ -884,9 +887,14 @@ With a single window this is a no-op."
 the focused window into the current frame, wrapping at either end;
 unnumbered windows sort last (StumpWM's pull-hidden-next/previous).
 With no focused window on WORKSPACE, DELTA 1 takes the first hidden
-window and DELTA -1 the last."
+window and DELTA -1 the last. A minimized window counts as hidden and
+the pull restores it; one kept off the minimized stack (a hidden
+scratchpad, see *minimized-stack-exclusions*) is never pulled."
   (let* ((visible (visible-frame-windows output workspace))
-         (tiled (remove-if #'window-floating-p
+         (tiled (remove-if (lambda (w)
+                             (or (window-floating-p w)
+                                 (and (window-minimized-p w)
+                                      (minimized-stack-excluded-p w))))
                            (windows-on-workspace output workspace)))
          (hidden (remove-if (lambda (w) (member w visible :test #'eq))
                             tiled))
