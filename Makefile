@@ -102,7 +102,7 @@ test:
 	echo ";;; ALL SUITES GREEN"
 
 install: build
-	@bash session/install.sh
+	@bash session/install.sh $(INSTALL_ARGS)
 
 docs:
 	@$(TYPST) compile docs/testing-day.typ docs/testing-day.pdf

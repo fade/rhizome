@@ -283,7 +283,10 @@ Everything above is plain shell and systemd user units — nothing in
 the session wiring is tied to one distribution or one desktop
 layer. Run =make install= (or =bash session/install.sh= directly —
 it's the same thing) to install the whole set into
-=$HOME=; re-running it is safe. The greeter entry is separate:
+=$HOME=; re-running it preserves an existing River init. Optional
+=--laptop-keyboard INSTALLER= and =--config FILE= arguments install a
+per-device keyboard layout and link a personal configuration; pass them as
+=make install INSTALL_ARGS="..."=. See the manual for details. The greeter entry is separate:
 Omarchy+SDDM users run =session/sddm/install-root.sh= with sudo,
 everyone else points their display manager (or a TTY) at
 =~/.local/bin/rhizome-session=.

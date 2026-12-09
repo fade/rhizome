@@ -75,7 +75,8 @@ make install
 #+end_src
 
 =make install= runs =session/install.sh=, which copies these files
-into your home directory. Running it again overwrites them.
+into your home directory. Running it again updates the session files but
+preserves an existing River init, including local keyboard hooks.
 
 | Source                           | Installed as                                      |
 |----------------------------------+---------------------------------------------------|
@@ -84,6 +85,20 @@ into your home directory. Running it again overwrites them.
 | =session/river-init=             | =~/.config/river/init=                            |
 | =session/rhizome-session.target= | =~/.config/systemd/user/rhizome-session.target=   |
 | =session/river-portals.conf=     | =~/.config/xdg-desktop-portal/river-portals.conf= |
+
+Options can be passed through =make= or to the script directly:
+
+#+begin_src sh
+make install INSTALL_ARGS="--laptop-keyboard $HOME/system_scripts/river/laptop-keyboard/install --config $HOME/SourceCode/lisp/fade-rhizome-init/config.lisp"
+#+end_src
+
+=--laptop-keyboard= runs the named installer after the River init is in
+place. That installer supplies its own dependencies and per-device keymap.
+=--config= links an existing personal configuration, saving an existing
+destination as a numbered backup. =--replace-init= explicitly replaces the
+River init, saving a backup; combine it with =--laptop-keyboard= to restore
+the hook. The wallpaper module and its image directories are configured in
+the personal config, not enabled by the session installer.
 
 =rhizome-session= exports the session environment and runs river.
 River runs =~/.config/river/init=, which imports the environment into
