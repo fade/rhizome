@@ -24,6 +24,8 @@
 ;;; - a frame whose only window is minimized shows no window, the
 ;;;   arrows into it never focus that window, and fnext and fprev
 ;;;   leave it; a minimized window in front of another is not shown;
+;;; - the :fnext and :fprev commands given no output start from the
+;;;   focused output;
 ;;; - o in the prefix map runs fnext, under the default prefix key and
 ;;;   after set-prefix-key moves it.
 ;;;
@@ -544,6 +546,26 @@
           (check "minimized in front: Right focuses the window behind it"
                  (list (focus-name) (and (member em focused) t))
                  '(:k3 nil))))
+
+      ;; --- :fnext and :fprev with no output, as a binding through
+      ;; (execute-command nil :fprev nil) runs them: [a | b] on the
+      ;; left, [c | d] on the right ---
+      (fresh-world)
+      (let* ((left (new-output :left 0))
+             (right (new-output :right 1280))
+             (a (new-window :a left)) (b (new-window :b left))
+             (c (new-window :c right)) (d (new-window :d right)))
+        (two-frames left a b)
+        (two-frames right c d)
+        (focus-only c)
+        (check "no output: :fprev steps back from the focused output"
+               (progn (execute-command nil :fprev nil) (focus-name)) :b)
+        (focus-only b)
+        (check "no output: :fnext steps on from the focused output"
+               (progn (execute-command nil :fnext nil) (focus-name)) :c)
+        (focus-only d)
+        (check "no output: :fprev from the last stop reaches the one before"
+               (progn (execute-command nil :fprev nil) (focus-name)) :c))
 
       ;; --- o in the prefix map ---
       (fresh-world)

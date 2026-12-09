@@ -281,7 +281,7 @@ An output showing fullscreen windows has them as its only stops.
 Otherwise an output showing a ribbon or a floating
 workspace, or the output expose is open on, has no stop."
   (declare (ignore args))
-  (focus-next-frame output)
+  (focus-next-frame (or output (current-output)))
   nil)
 
 (define-command :fprev (output args)
@@ -289,7 +289,7 @@ workspace, or the output expose is open on, has no stop."
 in reverse, wrapping. Empty frames are included unless
 (:frames (:cycle-skips-empty t)) is set."
   (declare (ignore args))
-  (focus-previous-frame output)
+  (focus-previous-frame (or output (current-output)))
   nil)
 
 (define-command :list-layouts (output args)
