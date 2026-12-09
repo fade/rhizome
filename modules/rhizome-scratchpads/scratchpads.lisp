@@ -255,6 +255,36 @@ the restore keys leave scratchpads to their toggle."
   (loop for state being the hash-values of *scratchpads*
           thereis (eq (getf state :window) win)))
 
+(defun scratchpad-takeover-data (win)
+  "The scratchpad link a handover records for WIN, as (:name NAME
+:visible VISIBLE :command COMMAND), or NIL when WIN is no scratchpad's
+window."
+  (loop for name being the hash-keys of *scratchpads*
+          using (hash-value state)
+        when (eq (getf state :window) win)
+          return (list :name name
+                       :visible (and (getf state :visible) t)
+                       :command (getf state :command))))
+
+(defun scratchpad-takeover-adopt (win data)
+  "Link the successor's WIN to the scratchpad DATA names, with the
+visibility and command SCRATCHPAD-TAKEOVER-DATA recorded, so its toggle
+shows or hides WIN and launches nothing. A scratchpad already linked to
+another live window keeps that window, and WIN stays an ordinary
+window: when minimized, it is on the minimized stack, where z can
+restore it. Excluding it would leave it hidden with no key to show it."
+  (let* ((name (getf data :name))
+         (state (and (stringp name) (scratchpad-find name))))
+    (when (and (stringp name)
+               (not (and (scratchpad-window-alive-p state)
+                         (not (eq (getf state :window) win)))))
+      (setf (gethash name *scratchpads*)
+            (list :window win
+                  :command (or (getf data :command) (getf state :command))
+                  :visible (and (getf data :visible) t)))
+      (format t "~&; Rhizome: scratchpad ~A adopted ~A~%"
+              name (window-app-id win)))))
+
 (defun scratchpad-note-minimized (win)
   "The :window-minimized handler: a scratchpad whose window WIN was
 minimized, by any path, is not visible."
@@ -317,6 +347,11 @@ its decorated frame kept inside its output's usable area
 ;; A hidden scratchpad comes back through its toggle, never the
 ;; minimized stack
 (pushnew 'scratchpad-window-p *minimized-stack-exclusions*)
+
+;; A handover carries each scratchpad's window link, so the successor's
+;; stack exclusion and toggle apply to the same window
+(define-takeover-window-data :scratchpad
+  'scratchpad-takeover-data 'scratchpad-takeover-adopt)
 
 (define-prefix-key 59 (lambda () (toggle-scratchpad))
   "toggle the scratchpad")
